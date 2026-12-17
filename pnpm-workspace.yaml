@@ -1,0 +1,19 @@
+# Keep host-native binaries for builds and Linux ARM64 binaries for Lambda.
+# KEEP_IN_SYNC(payload/payload-plugin/src/adapters/omit-optional-sharp.ts#PNPM_SUPPORTED_ARCHITECTURES)
+supportedArchitectures:
+  os:
+    - current
+    - linux
+  cpu:
+    - current
+    - arm64
+  libc:
+    - current
+    - glibc
+
+# GHSA-hrxw-jjj6-2g2j (CVE-2026-144292) and GHSA-qm7q-q8h9-jg8q (CVE-2026-140391, dup GHSA-94h2-9755-qfgp):
+# monaco-editor 0.55.1 (the @monaco-editor/react peer under @payloadcms/ui) pins dompurify 3.2.7 exactly, and no
+# monaco-editor release pins 3.5.0 or later. monaco loads its own bundled DOMPurify, not this npm copy. This selector
+# stops matching once monaco-editor moves off 0.55.1: then drop it if the new release pins dompurify >=3.5.0, or re-point it.
+overrides:
+  'monaco-editor@0.55.1>dompurify': 3.5.0

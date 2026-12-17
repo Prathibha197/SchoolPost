@@ -1,0 +1,10 @@
+{
+  "description": "Helps parents track school deadlines, events, and instructions from email, with prioritized tasks, calendar views, and sourced answers to questions.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
