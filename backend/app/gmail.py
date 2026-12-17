@@ -305,7 +305,12 @@ def sync_parent_gmail(
     if not enc:
         raise AuthExpiredError("No Gmail token connected for this parent")
 
-    token_bundle = json.loads(cipher.decrypt(enc))
+    try:
+        token_bundle = json.loads(cipher.decrypt(enc))
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise AuthExpiredError(
+            "Stored Gmail credentials could not be decrypted. Please reconnect Gmail."
+        ) from exc
     access_token = token_bundle.get("access_token", "")
     refresh_token = token_bundle.get("refresh_token")
 

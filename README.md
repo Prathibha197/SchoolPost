@@ -1,21 +1,75 @@
 # School Post
 
-School Post is an AI agent that helps parents keep up with school emails.
+School Post connects to a parent's Gmail with read-only access (`gmail.readonly`), extracts homework, tests, projects, events, and parent actions from configured school senders, sorts what matters for your child by due date, and answers questions with source citations.
 
-Homework, tests, projects and events often arrive buried in long newsletters and
-messages. School Post reads them, picks out what matters for your child, and sorts
-it by due date. Parents can also ask questions instead of searching their inbox.
+## Features
 
-## Planned features
-- Secure Gmail connection with read-only access
-- Automatic extraction of homework, tests, projects and events
-- Priorities: Overdue, Due soon and Upcoming
-- Grade-based filtering
-- Calendar view and reminders
-- Question answering with RAG, with the source email shown for each answer
+- **Read-only Gmail connection:** Requests only `https://www.googleapis.com/auth/gmail.readonly`, filters strictly to configured school senders, encrypts stored OAuth tokens with Fernet, and supports one-click **Disconnect** (revoking tokens and deleting that parent's stored data).
+- **Schema-validated extraction:** Cleans HTML, strips tracking links and newsletter footers, resolves relative dates (e.g. `"Thursday night"`) from the email's sent date or forwarded header date in the school's time zone (`America/Chicago` default), and preserves update history when a newer email overrides an older one.
+- **Deterministic priorities & grade filtering:** Computes `Overdue`, `Due soon` (within 3 days), and `Upcoming` strictly in code. Filters to your child's grade and all-grade items, and routes ambiguous dates, unclear grades, or flyer/link-only items to **Needs review**.
+- **Calendar, Done & daily reminders:** Mark items Done to remove them from active priority lists, view multi-day events on the calendar, and preview the daily reminder digest.
+- **Sourced Q&A chat:** Routes date/list questions to SQLite and policy/instruction questions to vector retrieval (Chroma, with pure-Python SQLite cosine fallback if native extensions are restricted by host policy). Always cites the source email and sent date, and refuses when emails do not contain the answer.
 
-## Planned tech stack
-React, Python (FastAPI), SQLite, Gmail API and an LLM with RAG
+## Tech Stack
 
-## Status
-In development
+- **Frontend:** Next.js 16, React 19, Tailwind CSS v4 (`src/app/(frontend)/`)
+- **Backend:** Python 3.12, FastAPI, Pydantic (`backend/`)
+- **Database & Retrieval:** SQLite + Chroma (with SQLite vector fallback)
+- **LLM & Embeddings:** Gemini API behind a swappable `LLMProvider` interface (`backend/app/llm.py`), plus `MockLLMProvider` for offline testing
+
+## Prerequisites
+
+- **Node.js** `24+` and **pnpm** (`corepack` or `npx pnpm@10`)
+- **Python** `3.12+`
+
+## Quick Start (Local Development)
+
+### 1. Backend (FastAPI)
+
+```powershell
+python -m venv backend\.venv
+backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+copy backend\.env.example backend\.env
+```
+
+Edit `backend\.env` as needed:
+- Set `SCHOOLPOST_ENCRYPTION_KEY` (generate via `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`).
+- To use live Gemini extraction and Q&A, set `SCHOOLPOST_LLM_PROVIDER=gemini` and `GEMINI_API_KEY=...` (leave `SCHOOLPOST_LLM_PROVIDER=mock` to test offline with sample emails).
+- To use live Google Sign-In, set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI=http://localhost:8000/auth/google/callback` with the `gmail.readonly` scope enabled in Google Cloud Console.
+
+Start the FastAPI server:
+
+```powershell
+backend\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --port 8000
+```
+
+Health check: `http://localhost:8000/health`
+
+### 2. Frontend (Next.js)
+
+```powershell
+npx --yes pnpm@10 install
+copy .env.example .env.local
+npx next dev --port 3000
+```
+
+Open `http://localhost:3000` in your browser. In **Connect Gmail** (or on **Home**), you can either connect a Google account or click **Load sample school mail** to test the full pipeline with made-up sample emails.
+
+## Running Tests
+
+From the repository root:
+
+```powershell
+# Backend tests (cleaner, relative dates, forwarded mail, grade filter, merge history, OAuth, sync idempotency, reminders, chat citations & refusal, clean/error states)
+backend\.venv\Scripts\python.exe -m pytest backend\tests -v
+
+# Frontend TypeScript check & deterministic rule tests
+npx tsc --noEmit
+node --test "src/app/(frontend)/sample-data.test.ts"
+```
+
+## Privacy & Security Notes
+
+- Never commit `.env`, `.env.*`, OAuth credentials, token files, or SQLite/Chroma databases (all excluded in `.gitignore`).
+- Email bodies are treated strictly as untrusted data during extraction and Q&A.
+- All records and vector lookups are isolated by `household_id`.

@@ -152,6 +152,7 @@ export default function SchoolPostApp() {
   const [view, setView] = useState<View>('Home')
   const [today, setToday] = useState(() => new Date(2026, 9, 12, 12))
   const [backendOnline, setBackendOnline] = useState(false)
+  const [apiError, setApiError] = useState<string | null>(null)
   const [syncing, setSyncing] = useState(false)
   const [asking, setAsking] = useState(false)
   const [authExpired, setAuthExpired] = useState(false)
@@ -220,11 +221,26 @@ export default function SchoolPostApp() {
     setToday(now)
     setPolicySources(buildPolicySources(now))
 
-    refreshFromBackend().catch(() => {
-      // Backend offline: stay gracefully in local sample-data preview mode
-      setBackendOnline(false)
-      setItems(buildSampleItems(now))
-    })
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search)
+      const oauthState = params.get('oauth')
+      if (oauthState === 'connected') {
+        setNotice('Google account connected with read-only Gmail access.')
+        window.history.replaceState({}, '', window.location.pathname)
+      } else if (oauthState === 'error') {
+        setAuthExpired(true)
+        setNotice('Google sign-in could not be completed. Please try again.')
+        window.history.replaceState({}, '', window.location.pathname)
+      }
+    }
+
+    refreshFromBackend()
+      .then(() => setApiError(null))
+      .catch(() => {
+        // Backend offline: stay gracefully in local sample-data preview mode
+        setBackendOnline(false)
+        setItems(buildSampleItems(now))
+      })
   }, [refreshFromBackend])
 
   const todayIso = useMemo(() => toIsoDate(today), [today])
@@ -848,6 +864,23 @@ export default function SchoolPostApp() {
                 className="min-h-10 rounded-xl bg-[#862f53] px-3.5 text-sm font-extrabold text-white"
               >
                 Reconnect Gmail
+              </button>
+            </div>
+          )}
+
+          {apiError && (
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-[#f0df9f] bg-[#fff5d5] px-4 py-3 text-sm text-[#6d4c0b]">
+              <p className="font-extrabold">{apiError}</p>
+              <button
+                type="button"
+                onClick={() =>
+                  refreshFromBackend()
+                    .then(() => setApiError(null))
+                    .catch(() => setApiError('Still unable to reach backend API.'))
+                }
+                className={secondary}
+              >
+                Retry
               </button>
             </div>
           )}
@@ -1794,28 +1827,34 @@ export default function SchoolPostApp() {
                     SchoolPost only fetches mail from the school addresses or domains you list below, and never sends, edits, or deletes email.
                   </p>
                   <ul className="mt-4 space-y-2">
-                    {settings.senders.map(s => (
-                      <li
-                        key={s}
-                        className="flex items-center gap-2 rounded-xl bg-paper pl-3 text-sm"
-                      >
-                        <Icon name="mail" size={17} />
-                        <span className="min-w-0 flex-1 break-all font-semibold">{s}</span>
-                        <button
-                          type="button"
-                          aria-label={`Remove ${s}`}
-                          onClick={() =>
-                            persistSettings({
-                              ...settings,
-                              senders: settings.senders.filter(x => x !== s),
-                            })
-                          }
-                          className="grid size-11 shrink-0 place-items-center rounded-xl text-grape-dark hover:bg-lavender"
-                        >
-                          <Icon name="close" size={17} />
-                        </button>
+                    {settings.senders.length === 0 ? (
+                      <li className="rounded-xl border border-[#f0df9f] bg-[#fff5d5] px-3.5 py-3 text-sm font-semibold text-[#6d4c0b]">
+                        No school senders configured yet. Add at least one school email or domain before connecting Gmail.
                       </li>
-                    ))}
+                    ) : (
+                      settings.senders.map(s => (
+                        <li
+                          key={s}
+                          className="flex items-center gap-2 rounded-xl bg-paper pl-3 text-sm"
+                        >
+                          <Icon name="mail" size={17} />
+                          <span className="min-w-0 flex-1 break-all font-semibold">{s}</span>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${s}`}
+                            onClick={() =>
+                              persistSettings({
+                                ...settings,
+                                senders: settings.senders.filter(x => x !== s),
+                              })
+                            }
+                            className="grid size-11 shrink-0 place-items-center rounded-xl text-grape-dark hover:bg-lavender"
+                          >
+                            <Icon name="close" size={17} />
+                          </button>
+                        </li>
+                      ))
+                    )}
                   </ul>
                   <form
                     className="mt-4 flex flex-wrap items-end gap-2"
