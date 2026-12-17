@@ -1,0 +1,384 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from datetime import date, datetime, timezone
+from pathlib import Path
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+from .models import (
+    HouseholdSettingsModel,
+    ItemHistoryEntry,
+    ItemStatus,
+    ItemUpdateRequest,
+    PriorityGroup,
+    SchoolItem,
+)
+
+
+def calculate_priority(
+    due_date: Optional[str],
+    school_timezone: str = "America/Chicago",
+    today_override: Optional[date] = None,
+) -> Optional[PriorityGroup]:
+    """Priority is calculated strictly in code, never by the LLM."""
+    if not due_date:
+        return None
+    today = today_override or datetime.now(ZoneInfo(school_timezone)).date()
+    target = date.fromisoformat(due_date)
+    diff = (target - today).days
+    if diff < 0:
+        return "Overdue"
+    if diff <= 3:
+        return "Due soon"
+    return "Upcoming"
+
+
+def item_matches_grade(item: SchoolItem, child_grade: str) -> bool:
+    if "All" in item.grades or child_grade in item.grades:
+        return True
+    if not item.grades and item.needs_review:
+        return True
+    return False
+
+
+class Database:
+    def __init__(self, db_path: str) -> None:
+        self.db_path = db_path
+        if db_path != ":memory:":
+            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(db_path, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA foreign_keys = ON;")
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        self.conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS households (
+                id TEXT PRIMARY KEY,
+                school_name TEXT NOT NULL DEFAULT 'Maple Grove Elementary',
+                child_grade TEXT NOT NULL DEFAULT '2',
+                school_timezone TEXT NOT NULL DEFAULT 'America/Chicago',
+                parent_timezone TEXT NOT NULL DEFAULT 'America/Chicago',
+                reminder_enabled INTEGER NOT NULL DEFAULT 1,
+                reminder_time TEXT NOT NULL DEFAULT '18:00',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS parents (
+                id TEXT PRIMARY KEY,
+                household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                email TEXT NOT NULL,
+                encrypted_token TEXT,
+                token_expires_at TEXT,
+                last_synced_at TEXT,
+                created_at TEXT NOT NULL,
+                UNIQUE(household_id, email)
+            );
+
+            CREATE TABLE IF NOT EXISTS school_senders (
+                id TEXT PRIMARY KEY,
+                household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+                pattern TEXT NOT NULL,
+                UNIQUE(household_id, pattern)
+            );
+
+            CREATE TABLE IF NOT EXISTS emails (
+                id TEXT PRIMARY KEY,
+                household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+                source_message_id TEXT NOT NULL,
+                sender TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                email_sent_date TEXT NOT NULL,
+                effective_sent_at TEXT NOT NULL,
+                clean_text TEXT NOT NULL,
+                links_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                UNIQUE(household_id, source_message_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS items (
+                id TEXT PRIMARY KEY,
+                household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                normalized_key TEXT NOT NULL,
+                type TEXT NOT NULL,
+                due_date TEXT,
+                due_time TEXT,
+                event_end_date TEXT,
+                grades_json TEXT NOT NULL,
+                action_needed TEXT NOT NULL,
+                link TEXT,
+                status TEXT NOT NULL DEFAULT 'open',
+                needs_review INTEGER NOT NULL DEFAULT 0,
+                review_reason TEXT,
+                source_message_id TEXT NOT NULL,
+                source_quote TEXT NOT NULL,
+                email_sent_date TEXT NOT NULL,
+                email_subject TEXT NOT NULL,
+                sender TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_items_household_key
+                ON items(household_id, normalized_key);
+
+            CREATE TABLE IF NOT EXISTS item_history (
+                id TEXT PRIMARY KEY,
+                item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+                household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+                changed_at TEXT NOT NULL,
+                note TEXT NOT NULL,
+                previous_due_date TEXT,
+                new_due_date TEXT,
+                source_message_id TEXT NOT NULL,
+                source_subject TEXT NOT NULL
+            );
+            """
+        )
+        self.conn.commit()
+
+    def close(self) -> None:
+        self.conn.close()
+
+    def ensure_household(
+        self,
+        household_id: str = "household-demo",
+        school_name: str = "Maple Grove Elementary",
+        child_grade: str = "2",
+        school_timezone: str = "America/Chicago",
+    ) -> HouseholdSettingsModel:
+        row = self.conn.execute(
+            "SELECT * FROM households WHERE id = ?", (household_id,)
+        ).fetchone()
+        if not row:
+            now = datetime.now(timezone.utc).isoformat()
+            self.conn.execute(
+                """
+                INSERT INTO households
+                    (id, school_name, child_grade, school_timezone, parent_timezone, reminder_enabled, reminder_time, created_at)
+                VALUES (?, ?, ?, ?, ?, 1, '18:00', ?)
+                """,
+                (household_id, school_name, child_grade, school_timezone, school_timezone, now),
+            )
+            self.conn.commit()
+        return self.get_household_settings(household_id)
+
+    def get_household_settings(self, household_id: str) -> HouseholdSettingsModel:
+        row = self.conn.execute(
+            "SELECT * FROM households WHERE id = ?", (household_id,)
+        ).fetchone()
+        if not row:
+            raise KeyError(f"Unknown household: {household_id}")
+        senders = [
+            r["pattern"]
+            for r in self.conn.execute(
+                "SELECT pattern FROM school_senders WHERE household_id = ? ORDER BY pattern",
+                (household_id,),
+            ).fetchall()
+        ]
+        return HouseholdSettingsModel(
+            household_id=row["id"],
+            school_name=row["school_name"],
+            child_grade=row["child_grade"],
+            school_timezone=row["school_timezone"],
+            parent_timezone=row["parent_timezone"],
+            reminder_enabled=bool(row["reminder_enabled"]),
+            reminder_time=row["reminder_time"],
+            senders=senders,
+        )
+
+    def update_household_settings(
+        self, settings: HouseholdSettingsModel
+    ) -> HouseholdSettingsModel:
+        with self.conn:
+            self.conn.execute(
+                """
+                UPDATE households
+                SET school_name = ?, child_grade = ?, school_timezone = ?,
+                    parent_timezone = ?, reminder_enabled = ?, reminder_time = ?
+                WHERE id = ?
+                """,
+                (
+                    settings.school_name,
+                    settings.child_grade,
+                    settings.school_timezone,
+                    settings.parent_timezone,
+                    int(settings.reminder_enabled),
+                    settings.reminder_time,
+                    settings.household_id,
+                ),
+            )
+            self.conn.execute(
+                "DELETE FROM school_senders WHERE household_id = ?",
+                (settings.household_id,),
+            )
+            for pattern in settings.senders:
+                clean = pattern.strip().lower()
+                if clean:
+                    self.conn.execute(
+                        "INSERT OR IGNORE INTO school_senders (id, household_id, pattern) VALUES (?, ?, ?)",
+                        (str(uuid.uuid4()), settings.household_id, clean),
+                    )
+        return self.get_household_settings(settings.household_id)
+
+    def email_exists(self, household_id: str, source_message_id: str) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM emails WHERE household_id = ? AND source_message_id = ?",
+            (household_id, source_message_id),
+        ).fetchone()
+        return row is not None
+
+    def save_email(
+        self,
+        household_id: str,
+        source_message_id: str,
+        sender: str,
+        subject: str,
+        email_sent_date: str,
+        effective_sent_at: str,
+        clean_text: str,
+        links: list[str],
+    ) -> None:
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT OR IGNORE INTO emails
+                    (id, household_id, source_message_id, sender, subject, email_sent_date, effective_sent_at, clean_text, links_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(uuid.uuid4()),
+                    household_id,
+                    source_message_id,
+                    sender,
+                    subject,
+                    email_sent_date,
+                    effective_sent_at,
+                    clean_text,
+                    json.dumps(links),
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+
+    def _row_to_item(
+        self,
+        row: sqlite3.Row,
+        school_timezone: str,
+        today_override: Optional[date] = None,
+    ) -> SchoolItem:
+        history_rows = self.conn.execute(
+            """
+            SELECT changed_at, note, previous_due_date, new_due_date, source_message_id, source_subject
+            FROM item_history
+            WHERE item_id = ? AND household_id = ?
+            ORDER BY changed_at DESC
+            """,
+            (row["id"], row["household_id"]),
+        ).fetchall()
+        history = [
+            ItemHistoryEntry(
+                changed_at=h["changed_at"],
+                note=h["note"],
+                previous_due_date=h["previous_due_date"],
+                new_due_date=h["new_due_date"],
+                source_message_id=h["source_message_id"],
+                source_subject=h["source_subject"],
+            )
+            for h in history_rows
+        ]
+        due_date = row["due_date"]
+        return SchoolItem(
+            id=row["id"],
+            household_id=row["household_id"],
+            title=row["title"],
+            type=row["type"],
+            due_date=due_date,
+            due_time=row["due_time"],
+            event_end_date=row["event_end_date"],
+            grades=json.loads(row["grades_json"]),
+            action_needed=row["action_needed"],
+            link=row["link"],
+            status=row["status"],
+            needs_review=bool(row["needs_review"]),
+            review_reason=row["review_reason"],
+            source_message_id=row["source_message_id"],
+            source_quote=row["source_quote"],
+            email_sent_date=row["email_sent_date"],
+            email_subject=row["email_subject"],
+            sender=row["sender"],
+            priority=calculate_priority(due_date, school_timezone, today_override),
+            history=history,
+        )
+
+    def list_items(
+        self,
+        household_id: str,
+        status: Optional[ItemStatus] = None,
+        apply_grade_filter: bool = True,
+        today_override: Optional[date] = None,
+    ) -> list[SchoolItem]:
+        settings = self.get_household_settings(household_id)
+        query = "SELECT * FROM items WHERE household_id = ?"
+        params: list[object] = [household_id]
+        if status is not None:
+            query += " AND status = ?"
+            params.append(status)
+        query += " ORDER BY CASE WHEN due_date IS NULL THEN 1 ELSE 0 END, due_date ASC, title ASC"
+        rows = self.conn.execute(query, params).fetchall()
+        items = [
+            self._row_to_item(r, settings.school_timezone, today_override) for r in rows
+        ]
+        if apply_grade_filter:
+            items = [i for i in items if item_matches_grade(i, settings.child_grade)]
+        return items
+
+    def update_item(
+        self,
+        household_id: str,
+        item_id: str,
+        patch: ItemUpdateRequest,
+        today_override: Optional[date] = None,
+    ) -> SchoolItem:
+        settings = self.get_household_settings(household_id)
+        row = self.conn.execute(
+            "SELECT * FROM items WHERE id = ? AND household_id = ?",
+            (item_id, household_id),
+        ).fetchone()
+        if not row:
+            raise KeyError(f"Item {item_id} not found for household {household_id}")
+
+        fields: dict[str, object] = {}
+        if patch.status is not None:
+            fields["status"] = patch.status
+        if patch.due_date is not None:
+            fields["due_date"] = patch.due_date
+        if patch.due_time is not None:
+            fields["due_time"] = patch.due_time
+        if patch.grades is not None:
+            fields["grades_json"] = json.dumps(patch.grades)
+        if patch.needs_review is not None:
+            fields["needs_review"] = int(patch.needs_review)
+            if patch.needs_review is False and patch.review_reason is None:
+                fields["review_reason"] = None
+        if patch.review_reason is not None:
+            fields["review_reason"] = patch.review_reason
+
+        if fields:
+            fields["updated_at"] = datetime.now(timezone.utc).isoformat()
+            assignments = ", ".join(f"{k} = ?" for k in fields)
+            self.conn.execute(
+                f"UPDATE items SET {assignments} WHERE id = ? AND household_id = ?",
+                [*fields.values(), item_id, household_id],
+            )
+            self.conn.commit()
+
+        updated = self.conn.execute(
+            "SELECT * FROM items WHERE id = ? AND household_id = ?",
+            (item_id, household_id),
+        ).fetchone()
+        return self._row_to_item(updated, settings.school_timezone, today_override)
