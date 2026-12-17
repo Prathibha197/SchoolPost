@@ -8,7 +8,7 @@ import type {
 
 export const DEFAULT_HOUSEHOLD_ID = 'household-demo'
 const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, '') || 'http://localhost:8000'
+  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, '') || '/backend-api'
 
 export class ApiError extends Error {
   status: number

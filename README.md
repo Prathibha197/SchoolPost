@@ -45,7 +45,7 @@ backend\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --por
 
 Health check: `http://localhost:8000/health`
 
-### 2. Frontend (Next.js)
+### 2. Frontend & PWA (Next.js)
 
 ```powershell
 npx --yes pnpm@10 install
@@ -54,6 +54,15 @@ npx next dev --port 3000
 ```
 
 Open `http://localhost:3000` in your browser. In **Connect Gmail** (or on **Home**), you can either connect a Google account or click **Load sample school mail** to test the full pipeline with made-up sample emails.
+
+### 3. Using as a Phone App (PWA)
+
+School Post includes a Web App Manifest (`/manifest.webmanifest`), app icons (`/icons/icon-192.png`, `/icons/icon-512.png`, `/icons/apple-touch-icon.png`), a service worker (`/sw.js`), and a built-in Next.js backend proxy (`/backend-api/*` → FastAPI on `127.0.0.1:8000`) so phones only need access to port `3000`.
+
+* **On the same Wi-Fi (demo mode):** Open `http://<YOUR-PC-IP>:3000` on your phone browser.
+* **For real Google OAuth + PWA install on iOS/Android:** Serve the Next.js port (`3000`) over HTTPS (for example, via a reverse proxy, Cloudflare Tunnel, or hosted deployment), then:
+  * **Android Chrome:** Tap **Install School Post app** in **Settings** (or browser menu → **Install app**).
+  * **iPhone Safari:** Tap **Share** → **Add to Home Screen**.
 
 ## Running Tests
 

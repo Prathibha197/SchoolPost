@@ -18,6 +18,16 @@ const makePublicPreviewURL = (() => {
 })()
 
 const nextConfig: NextConfig = {
+  async rewrites() {
+    const backendUrl =
+      process.env.BACKEND_INTERNAL_URL?.replace(/\/$/, '') || 'http://127.0.0.1:8000'
+    return [
+      {
+        source: '/backend-api/:path*',
+        destination: `${backendUrl}/:path*`,
+      },
+    ]
+  },
   webpack: (webpackConfig) => {
     webpackConfig.resolve.extensionAlias = {
       '.cjs': ['.cts', '.cjs'],

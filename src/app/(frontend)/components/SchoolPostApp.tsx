@@ -148,6 +148,11 @@ function itemOccursInMonth(item: SchoolItem, year: number, monthIndex: number): 
   return start <= monthEnd && end >= monthStart
 }
 
+type BeforeInstallPromptEvent = Event & {
+  prompt: () => Promise<void>
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>
+}
+
 export default function SchoolPostApp() {
   const [view, setView] = useState<View>('Home')
   const [today, setToday] = useState(() => new Date(2026, 9, 12, 12))
@@ -156,6 +161,8 @@ export default function SchoolPostApp() {
   const [syncing, setSyncing] = useState(false)
   const [asking, setAsking] = useState(false)
   const [authExpired, setAuthExpired] = useState(false)
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
+  const [installedPwa, setInstalledPwa] = useState(false)
 
   const [items, setItems] = useState<SchoolItem[]>(() =>
     buildSampleItems(new Date(2026, 9, 12, 12)),
@@ -241,6 +248,25 @@ export default function SchoolPostApp() {
         setBackendOnline(false)
         setItems(buildSampleItems(now))
       })
+
+    if (typeof window === 'undefined') return
+    if (window.matchMedia('(display-mode: standalone)').matches) {
+      setInstalledPwa(true)
+    }
+    const handleInstallPrompt = (e: Event) => {
+      e.preventDefault()
+      setInstallPrompt(e as BeforeInstallPromptEvent)
+    }
+    const handleAppInstalled = () => {
+      setInstallPrompt(null)
+      setInstalledPwa(true)
+    }
+    window.addEventListener('beforeinstallprompt', handleInstallPrompt)
+    window.addEventListener('appinstalled', handleAppInstalled)
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleInstallPrompt)
+      window.removeEventListener('appinstalled', handleAppInstalled)
+    }
   }, [refreshFromBackend])
 
   const todayIso = useMemo(() => toIsoDate(today), [today])
@@ -1806,6 +1832,34 @@ export default function SchoolPostApp() {
                         </div>
                       </div>
                     )}
+                  </section>
+
+                  <section className={`${card} p-5 sm:p-6`}>
+                    <h2 className="font-display text-xl font-bold">
+                      Phone app (PWA)
+                    </h2>
+                    <p className={`mt-1 text-sm ${muted}`}>
+                      {installedPwa
+                        ? 'School Post is installed as an app on this device.'
+                        : 'Install School Post on your phone home screen for an app-like experience.'}
+                    </p>
+                    {installPrompt ? (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await installPrompt.prompt()
+                          const choice = await installPrompt.userChoice
+                          if (choice.outcome === 'accepted') setInstallPrompt(null)
+                        }}
+                        className={`${primary} mt-3`}
+                      >
+                        Install School Post app
+                      </button>
+                    ) : !installedPwa ? (
+                      <p className={`mt-2 text-sm ${muted}`}>
+                        On Android Chrome: open browser menu &rarr; <strong>Install app</strong>. On iPhone Safari: tap <strong>Share</strong> &rarr; <strong>Add to Home Screen</strong>.
+                      </p>
+                    ) : null}
                   </section>
                 </div>
               )}
