@@ -151,6 +151,17 @@ class Database:
             """
         )
         self.conn.commit()
+        self._ensure_column("emails", "owner_parent_id", "TEXT")
+        self._ensure_column("items", "owner_parent_id", "TEXT")
+
+    def _ensure_column(self, table: str, column: str, definition: str) -> None:
+        cols = {
+            r["name"]
+            for r in self.conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        if column not in cols:
+            self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            self.conn.commit()
 
     def close(self) -> None:
         self.conn.close()
