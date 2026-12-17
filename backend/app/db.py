@@ -13,6 +13,7 @@ from .models import (
     ItemHistoryEntry,
     ItemStatus,
     ItemUpdateRequest,
+    ParentPublic,
     PriorityGroup,
     SchoolItem,
 )
@@ -80,6 +81,12 @@ class Database:
                 UNIQUE(household_id, email)
             );
 
+            CREATE TABLE IF NOT EXISTS oauth_states (
+                state TEXT PRIMARY KEY,
+                household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS school_senders (
                 id TEXT PRIMARY KEY,
                 household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
@@ -90,6 +97,7 @@ class Database:
             CREATE TABLE IF NOT EXISTS emails (
                 id TEXT PRIMARY KEY,
                 household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+                owner_parent_id TEXT REFERENCES parents(id) ON DELETE CASCADE,
                 source_message_id TEXT NOT NULL,
                 sender TEXT NOT NULL,
                 subject TEXT NOT NULL,
@@ -104,6 +112,7 @@ class Database:
             CREATE TABLE IF NOT EXISTS items (
                 id TEXT PRIMARY KEY,
                 household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+                owner_parent_id TEXT REFERENCES parents(id) ON DELETE CASCADE,
                 title TEXT NOT NULL,
                 normalized_key TEXT NOT NULL,
                 type TEXT NOT NULL,
@@ -243,17 +252,19 @@ class Database:
         effective_sent_at: str,
         clean_text: str,
         links: list[str],
+        owner_parent_id: Optional[str] = None,
     ) -> None:
         with self.conn:
             self.conn.execute(
                 """
                 INSERT OR IGNORE INTO emails
-                    (id, household_id, source_message_id, sender, subject, email_sent_date, effective_sent_at, clean_text, links_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, household_id, owner_parent_id, source_message_id, sender, subject, email_sent_date, effective_sent_at, clean_text, links_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     str(uuid.uuid4()),
                     household_id,
+                    owner_parent_id,
                     source_message_id,
                     sender,
                     subject,
@@ -263,6 +274,144 @@ class Database:
                     json.dumps(links),
                     datetime.now(timezone.utc).isoformat(),
                 ),
+            )
+
+    def create_oauth_state(self, state: str, household_id: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO oauth_states (state, household_id, created_at) VALUES (?, ?, ?)",
+                (state, household_id, datetime.now(timezone.utc).isoformat()),
+            )
+
+    def consume_oauth_state(self, state: str) -> Optional[str]:
+        row = self.conn.execute(
+            "SELECT household_id FROM oauth_states WHERE state = ?", (state,)
+        ).fetchone()
+        if not row:
+            return None
+        with self.conn:
+            self.conn.execute("DELETE FROM oauth_states WHERE state = ?", (state,))
+        return str(row["household_id"])
+
+    def upsert_parent(
+        self,
+        household_id: str,
+        name: str,
+        email: str,
+        encrypted_token: Optional[str],
+        token_expires_at: Optional[str] = None,
+    ) -> ParentPublic:
+        clean_email = email.strip().lower()
+        existing = self.conn.execute(
+            "SELECT id FROM parents WHERE household_id = ? AND email = ?",
+            (household_id, clean_email),
+        ).fetchone()
+        now = datetime.now(timezone.utc).isoformat()
+        if existing:
+            parent_id = existing["id"]
+            with self.conn:
+                self.conn.execute(
+                    """
+                    UPDATE parents
+                    SET name = ?, encrypted_token = ?, token_expires_at = ?
+                    WHERE id = ? AND household_id = ?
+                    """,
+                    (name, encrypted_token, token_expires_at, parent_id, household_id),
+                )
+        else:
+            parent_id = str(uuid.uuid4())
+            with self.conn:
+                self.conn.execute(
+                    """
+                    INSERT INTO parents
+                        (id, household_id, name, email, encrypted_token, token_expires_at, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        parent_id,
+                        household_id,
+                        name,
+                        clean_email,
+                        encrypted_token,
+                        token_expires_at,
+                        now,
+                    ),
+                )
+        row = self.get_parent_row(household_id, parent_id)
+        return ParentPublic(
+            id=row["id"],
+            household_id=row["household_id"],
+            name=row["name"],
+            email=row["email"],
+            connected=bool(row["encrypted_token"]),
+            last_synced_at=row["last_synced_at"],
+        )
+
+    def get_parent_row(self, household_id: str, parent_id: str) -> sqlite3.Row:
+        row = self.conn.execute(
+            "SELECT * FROM parents WHERE id = ? AND household_id = ?",
+            (parent_id, household_id),
+        ).fetchone()
+        if not row:
+            raise KeyError(f"Parent {parent_id} not found for household {household_id}")
+        return row
+
+    def list_parents(self, household_id: str) -> list[ParentPublic]:
+        rows = self.conn.execute(
+            "SELECT * FROM parents WHERE household_id = ? ORDER BY created_at ASC",
+            (household_id,),
+        ).fetchall()
+        return [
+            ParentPublic(
+                id=r["id"],
+                household_id=r["household_id"],
+                name=r["name"],
+                email=r["email"],
+                connected=bool(r["encrypted_token"]),
+                last_synced_at=r["last_synced_at"],
+            )
+            for r in rows
+        ]
+
+    def update_parent_tokens(
+        self,
+        household_id: str,
+        parent_id: str,
+        encrypted_token: str,
+        token_expires_at: Optional[str] = None,
+    ) -> None:
+        with self.conn:
+            self.conn.execute(
+                """
+                UPDATE parents
+                SET encrypted_token = ?, token_expires_at = ?
+                WHERE id = ? AND household_id = ?
+                """,
+                (encrypted_token, token_expires_at, parent_id, household_id),
+            )
+
+    def mark_parent_synced(self, household_id: str, parent_id: str, synced_at: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                "UPDATE parents SET last_synced_at = ? WHERE id = ? AND household_id = ?",
+                (synced_at, parent_id, household_id),
+            )
+
+    def delete_parent_data(self, household_id: str, parent_id: str) -> None:
+        """Delete a parent's stored tokens, synced emails, items, and account record."""
+        self.get_parent_row(household_id, parent_id)
+        with self.conn:
+            self.conn.execute(
+                "DELETE FROM items WHERE household_id = ? AND owner_parent_id = ?",
+                (household_id, parent_id),
+            )
+            self.conn.execute(
+                "DELETE FROM emails WHERE household_id = ? AND owner_parent_id = ?",
+                (household_id, parent_id),
+            )
+            self.conn.execute(
+                "DELETE FROM parents WHERE household_id = ? AND id = ?",
+                (household_id, parent_id),
             )
 
     def _row_to_item(

@@ -1,18 +1,35 @@
 from __future__ import annotations
 
+import json
+import secrets
+
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 from .config import get_settings
+from .crypto import TokenCipher
 from .db import Database
 from .extractor import ingest_email
+from .gmail import (
+    GMAIL_READONLY_SCOPE,
+    AuthExpiredError,
+    GmailProvider,
+    LiveGmailProvider,
+    MockGmailProvider,
+    ScopeViolationError,
+    disconnect_parent_gmail,
+    sync_parent_gmail,
+)
 from .llm import GeminiLLMProvider, LLMProvider, MockLLMProvider
 from .models import (
     HouseholdSettingsModel,
     ItemStatus,
     ItemUpdateRequest,
+    OAuthStartResponse,
+    ParentPublic,
     RawEmailInput,
     SchoolItem,
+    SyncResult,
 )
 
 
@@ -27,16 +44,31 @@ def create_llm_provider() -> LLMProvider:
     return MockLLMProvider()
 
 
+def create_gmail_provider() -> GmailProvider:
+    settings = get_settings()
+    if settings.google_client_id and settings.google_client_secret:
+        return LiveGmailProvider(
+            client_id=settings.google_client_id,
+            client_secret=settings.google_client_secret,
+            redirect_uri=settings.google_redirect_uri,
+        )
+    return MockGmailProvider()
+
+
 def create_app(
     db: Database | None = None,
     llm: LLMProvider | None = None,
+    gmail: GmailProvider | None = None,
+    cipher: TokenCipher | None = None,
 ) -> FastAPI:
     cfg = get_settings()
     database = db or Database(cfg.db_path)
     database.ensure_household("household-demo")
     provider = llm or create_llm_provider()
+    gmail_provider = gmail or create_gmail_provider()
+    token_cipher = cipher or TokenCipher(cfg.encryption_key or None)
 
-    app = FastAPI(title="School Post API", version="0.3.0")
+    app = FastAPI(title="School Post API", version="0.4.0")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[cfg.frontend_url, "http://localhost:3000"],
@@ -46,6 +78,8 @@ def create_app(
     )
     app.state.db = database
     app.state.llm = provider
+    app.state.gmail = gmail_provider
+    app.state.cipher = token_cipher
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -66,6 +100,84 @@ def create_app(
             raise HTTPException(status_code=400, detail="Household ID mismatch")
         database.ensure_household(household_id)
         return database.update_household_settings(payload)
+
+    @app.get("/api/households/{household_id}/parents", response_model=list[ParentPublic])
+    def list_household_parents(household_id: str) -> list[ParentPublic]:
+        database.ensure_household(household_id)
+        return database.list_parents(household_id)
+
+    @app.get("/auth/google/start", response_model=OAuthStartResponse)
+    def google_oauth_start(household_id: str = Query(...)) -> OAuthStartResponse:
+        database.ensure_household(household_id)
+        state = secrets.token_urlsafe(24)
+        database.create_oauth_state(state, household_id)
+        return OAuthStartResponse(
+            auth_url=gmail_provider.build_auth_url(state),
+            state=state,
+            scope=GMAIL_READONLY_SCOPE,
+        )
+
+    @app.get("/auth/google/callback", response_model=ParentPublic)
+    def google_oauth_callback(
+        code: str = Query(...), state: str = Query(...)
+    ) -> ParentPublic:
+        household_id = database.consume_oauth_state(state)
+        if not household_id:
+            raise HTTPException(status_code=400, detail="Invalid or expired OAuth state")
+        try:
+            token_info = gmail_provider.exchange_code(code)
+        except ScopeViolationError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except AuthExpiredError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+        encrypted = token_cipher.encrypt(
+            json.dumps(
+                {
+                    "access_token": token_info["access_token"],
+                    "refresh_token": token_info.get("refresh_token"),
+                }
+            )
+        )
+        return database.upsert_parent(
+            household_id=household_id,
+            name=token_info.get("name", "Parent"),
+            email=token_info["email"],
+            encrypted_token=encrypted,
+        )
+
+    @app.post(
+        "/api/households/{household_id}/parents/{parent_id}/sync",
+        response_model=SyncResult,
+    )
+    def sync_parent(household_id: str, parent_id: str) -> SyncResult:
+        try:
+            return sync_parent_gmail(
+                db=database,
+                llm=provider,
+                gmail=gmail_provider,
+                cipher=token_cipher,
+                household_id=household_id,
+                parent_id=parent_id,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except AuthExpiredError as exc:
+            raise HTTPException(status_code=401, detail=f"auth_expired: {exc}") from exc
+
+    @app.post("/api/households/{household_id}/parents/{parent_id}/disconnect")
+    def disconnect_parent(household_id: str, parent_id: str) -> dict[str, bool]:
+        try:
+            disconnect_parent_gmail(
+                db=database,
+                gmail=gmail_provider,
+                cipher=token_cipher,
+                household_id=household_id,
+                parent_id=parent_id,
+            )
+            return {"disconnected": True}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/api/households/{household_id}/items", response_model=list[SchoolItem])
     def list_household_items(

@@ -105,6 +105,7 @@ def ingest_email(
     household_id: str,
     raw_email: RawEmailInput,
     today_override: Optional[date] = None,
+    owner_parent_id: Optional[str] = None,
 ) -> list[SchoolItem]:
     """
     Clean an incoming email, extract schema-validated items, merge/override duplicates,
@@ -126,6 +127,7 @@ def ingest_email(
         effective_sent_at=cleaned.effective_sent_at,
         clean_text=cleaned.clean_text,
         links=cleaned.links,
+        owner_parent_id=owner_parent_id,
     )
 
     candidates = llm.extract_items(cleaned, settings.school_timezone)
@@ -229,15 +231,16 @@ def ingest_email(
                 db.conn.execute(
                     """
                     INSERT INTO items
-                        (id, household_id, title, normalized_key, type, due_date, due_time,
+                        (id, household_id, owner_parent_id, title, normalized_key, type, due_date, due_time,
                          event_end_date, grades_json, action_needed, link, status,
                          needs_review, review_reason, source_message_id, source_quote,
                          email_sent_date, email_subject, sender, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         item_id,
                         household_id,
+                        owner_parent_id,
                         cand.title,
                         norm_key,
                         cand.type,

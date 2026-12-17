@@ -102,3 +102,26 @@ class ItemUpdateRequest(BaseModel):
     grades: Optional[list[str]] = None
     needs_review: Optional[bool] = None
     review_reason: Optional[ReviewReason] = None
+
+
+class ParentPublic(BaseModel):
+    id: str
+    household_id: str
+    name: str
+    email: str
+    connected: bool
+    last_synced_at: Optional[str] = None
+
+
+class SyncResult(BaseModel):
+    synced_emails: int
+    skipped_duplicates: int
+    items_affected: int
+    last_synced_at: str
+
+
+class OAuthStartResponse(BaseModel):
+    auth_url: str
+    state: str
+    scope: str
+
