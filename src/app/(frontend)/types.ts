@@ -12,6 +12,8 @@ export type ReviewReason =
 export interface ItemHistoryEntry {
   changed_at: string
   note: string
+  previous_due_date?: string | null
+  new_due_date?: string | null
   source_message_id: string
   source_subject: string
 }
@@ -68,6 +70,7 @@ export interface ParentAccount {
 }
 
 export interface HouseholdSettings {
+  household_id?: string
   school_name: string
   child_grade: string
   school_timezone: string
@@ -75,4 +78,25 @@ export interface HouseholdSettings {
   reminder_enabled: boolean
   reminder_time: string
   senders: string[]
+}
+
+export interface ReminderDigest {
+  household_id: string
+  enabled: boolean
+  scheduled_time: string
+  timezone: string
+  overdue_count: number
+  due_soon_count: number
+  needs_review_count: number
+  summary_text: string
+}
+
+export interface BackendEmail {
+  id: string
+  source_message_id: string
+  sender: string
+  subject: string
+  email_sent_date: string
+  clean_text: string
+  links: string[]
 }

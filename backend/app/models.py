@@ -125,3 +125,28 @@ class OAuthStartResponse(BaseModel):
     state: str
     scope: str
 
+
+class EmailSummary(BaseModel):
+    id: str
+    source_message_id: str
+    sender: str
+    subject: str
+    email_sent_date: str
+    clean_text: str
+    links: list[str] = Field(default_factory=list)
+
+
+class ReminderDigest(BaseModel):
+    household_id: str
+    enabled: bool
+    scheduled_time: str
+    timezone: str
+    overdue_count: int
+    due_soon_count: int
+    needs_review_count: int
+    overdue: list[SchoolItem] = Field(default_factory=list)
+    due_soon: list[SchoolItem] = Field(default_factory=list)
+    needs_review: list[SchoolItem] = Field(default_factory=list)
+    summary_text: str
+
+

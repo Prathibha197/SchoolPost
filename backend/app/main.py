@@ -3,12 +3,14 @@ from __future__ import annotations
 import json
 import secrets
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
 
 from .config import get_settings
 from .crypto import TokenCipher
 from .db import Database
+from .demo_seed import seed_demo_household
 from .extractor import ingest_email
 from .gmail import (
     GMAIL_READONLY_SCOPE,
@@ -22,15 +24,18 @@ from .gmail import (
 )
 from .llm import GeminiLLMProvider, LLMProvider, MockLLMProvider
 from .models import (
+    EmailSummary,
     HouseholdSettingsModel,
     ItemStatus,
     ItemUpdateRequest,
     OAuthStartResponse,
     ParentPublic,
     RawEmailInput,
+    ReminderDigest,
     SchoolItem,
     SyncResult,
 )
+from .reminders import build_daily_reminder
 
 
 def create_llm_provider() -> LLMProvider:
@@ -68,7 +73,7 @@ def create_app(
     gmail_provider = gmail or create_gmail_provider()
     token_cipher = cipher or TokenCipher(cfg.encryption_key or None)
 
-    app = FastAPI(title="School Post API", version="0.4.0")
+    app = FastAPI(title="School Post API", version="0.5.0")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[cfg.frontend_url, "http://localhost:3000"],
@@ -119,8 +124,8 @@ def create_app(
 
     @app.get("/auth/google/callback", response_model=ParentPublic)
     def google_oauth_callback(
-        code: str = Query(...), state: str = Query(...)
-    ) -> ParentPublic:
+        request: Request, code: str = Query(...), state: str = Query(...)
+    ):
         household_id = database.consume_oauth_state(state)
         if not household_id:
             raise HTTPException(status_code=400, detail="Invalid or expired OAuth state")
@@ -139,12 +144,18 @@ def create_app(
                 }
             )
         )
-        return database.upsert_parent(
+        parent = database.upsert_parent(
             household_id=household_id,
             name=token_info.get("name", "Parent"),
             email=token_info["email"],
             encrypted_token=encrypted,
         )
+        if "text/html" in request.headers.get("accept", ""):
+            return RedirectResponse(
+                url=f"{cfg.frontend_url}/?oauth=connected&parent_id={parent.id}",
+                status_code=302,
+            )
+        return parent
 
     @app.post(
         "/api/households/{household_id}/parents/{parent_id}/sync",
@@ -202,6 +213,26 @@ def create_app(
             return database.update_item(household_id, item_id, patch)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/households/{household_id}/emails", response_model=list[EmailSummary])
+    def list_household_emails(household_id: str) -> list[EmailSummary]:
+        database.ensure_household(household_id)
+        return database.list_emails(household_id)
+
+    @app.get(
+        "/api/households/{household_id}/reminders/preview",
+        response_model=ReminderDigest,
+    )
+    def preview_daily_reminder(household_id: str) -> ReminderDigest:
+        try:
+            return build_daily_reminder(database, household_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/households/{household_id}/demo/seed")
+    def seed_demo(household_id: str) -> dict[str, int]:
+        ingested = seed_demo_household(database, provider, household_id)
+        return {"ingested_emails": ingested}
 
     @app.post("/api/households/{household_id}/emails/ingest", response_model=list[SchoolItem])
     def ingest_sample_email(household_id: str, email: RawEmailInput) -> list[SchoolItem]:

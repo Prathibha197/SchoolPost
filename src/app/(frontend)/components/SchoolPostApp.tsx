@@ -1,6 +1,21 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import {
+  ApiError,
+  completeMockGoogleOAuth,
+  disconnectParentGmail,
+  fetchEmails,
+  fetchItems,
+  fetchParents,
+  fetchReminderPreview,
+  fetchSettings,
+  patchItem,
+  saveSettings,
+  seedDemoHousehold,
+  startGoogleOAuth,
+  syncParentGmail,
+} from '../api-client'
 import {
   buildPolicySources,
   buildSampleItems,
@@ -20,11 +35,13 @@ import {
   toIsoDate,
 } from '../sample-data'
 import type {
+  BackendEmail,
   ChatTurn,
   EmailSource,
   HouseholdSettings,
   ParentAccount,
   PriorityGroup,
+  ReminderDigest,
   SchoolItem,
 } from '../types'
 import { HeroArt, Icon, PostMark, Sticker, type IconName } from './Icons'
@@ -97,6 +114,24 @@ function itemToSource(item: SchoolItem): EmailSource {
   }
 }
 
+function backendEmailToSource(email: BackendEmail): EmailSource {
+  const firstLine =
+    email.clean_text
+      .split('\n')
+      .map(l => l.trim())
+      .find(Boolean) ?? email.subject
+  return {
+    id: email.id,
+    source_message_id: email.source_message_id,
+    subject: email.subject,
+    sender: email.sender,
+    email_sent_date: email.email_sent_date,
+    summary: email.clean_text,
+    source_quote: firstLine.slice(0, 240),
+    link: email.links[0] ?? null,
+  }
+}
+
 function itemOccursOnDate(item: SchoolItem, targetIso: string): boolean {
   if (!item.due_date) return false
   if (!item.event_end_date) return item.due_date === targetIso
@@ -114,23 +149,19 @@ function itemOccursInMonth(item: SchoolItem, year: number, monthIndex: number): 
 
 export default function SchoolPostApp() {
   const [view, setView] = useState<View>('Home')
-  // Deterministic initial date for SSR hydration, then synced to browser date on mount
   const [today, setToday] = useState(() => new Date(2026, 9, 12, 12))
+  const [backendOnline, setBackendOnline] = useState(false)
+  const [syncing, setSyncing] = useState(false)
+  const [authExpired, setAuthExpired] = useState(false)
+
   const [items, setItems] = useState<SchoolItem[]>(() =>
     buildSampleItems(new Date(2026, 9, 12, 12)),
   )
+  const [backendEmails, setBackendEmails] = useState<BackendEmail[]>([])
   const [policySources, setPolicySources] = useState<EmailSource[]>(() =>
     buildPolicySources(new Date(2026, 9, 12, 12)),
   )
-
-  useEffect(() => {
-    const now = new Date()
-    setToday(now)
-    setItems(buildSampleItems(now))
-    setPolicySources(buildPolicySources(now))
-  }, [])
-
-  const todayIso = useMemo(() => toIsoDate(today), [today])
+  const [reminderDigest, setReminderDigest] = useState<ReminderDigest | null>(null)
 
   const [filter, setFilter] = useState<'All' | PriorityGroup>('All')
   const [showCompleted, setShowCompleted] = useState(false)
@@ -148,7 +179,6 @@ export default function SchoolPostApp() {
   const [modalSource, setModalSource] = useState<EmailSource | null>(null)
   const [modalItemId, setModalItemId] = useState<string | null>(null)
 
-  // Local draft edits for Needs review items
   const [reviewDrafts, setReviewDrafts] = useState<
     Record<string, { due_date: string; due_time: string; grade: string }>
   >({})
@@ -156,10 +186,50 @@ export default function SchoolPostApp() {
   const dialog = useRef<HTMLDialogElement>(null)
   const header = useRef<HTMLHeadingElement>(null)
 
+  const refreshFromBackend = useCallback(async () => {
+    const [loadedSettings, loadedItems, loadedEmails, loadedParents, digest] =
+      await Promise.all([
+        fetchSettings(),
+        fetchItems(),
+        fetchEmails(),
+        fetchParents(),
+        fetchReminderPreview(),
+      ])
+    setBackendOnline(true)
+    setSettings({
+      ...DEFAULT_SETTINGS,
+      ...loadedSettings,
+      senders:
+        loadedSettings.senders.length > 0
+          ? loadedSettings.senders
+          : DEFAULT_SETTINGS.senders,
+    })
+    setItems(loadedItems)
+    setBackendEmails(loadedEmails)
+    setParents(loadedParents)
+    const activeParent = loadedParents.find(p => p.connected)
+    setConnected(Boolean(activeParent))
+    setLastSyncedAt(activeParent?.last_synced_at ?? null)
+    setReminderDigest(digest)
+  }, [])
+
+  useEffect(() => {
+    const now = new Date()
+    setToday(now)
+    setPolicySources(buildPolicySources(now))
+
+    refreshFromBackend().catch(() => {
+      // Backend offline: stay gracefully in local sample-data preview mode
+      setBackendOnline(false)
+      setItems(buildSampleItems(now))
+    })
+  }, [refreshFromBackend])
+
+  const todayIso = useMemo(() => toIsoDate(today), [today])
+
   const senderAllowed = (sender: string) =>
     !connected || senderMatchesConfig(sender, settings.senders)
 
-  // Visible items filtered by child grade and configured school senders
   const gradeAndSenderItems = useMemo(
     () =>
       items.filter(
@@ -192,6 +262,12 @@ export default function SchoolPostApp() {
   )
 
   const recentMail = useMemo(() => {
+    if (backendOnline && backendEmails.length > 0) {
+      return backendEmails
+        .filter(e => senderAllowed(e.sender))
+        .slice(0, 4)
+        .map(backendEmailToSource)
+    }
     const byMsg = new Map<string, EmailSource>()
     for (const item of gradeAndSenderItems) {
       if (!byMsg.has(item.source_message_id)) {
@@ -206,7 +282,7 @@ export default function SchoolPostApp() {
     return [...byMsg.values()]
       .sort((a, b) => b.email_sent_date.localeCompare(a.email_sent_date))
       .slice(0, 4)
-  }, [gradeAndSenderItems, policySources, connected, settings.senders])
+  }, [backendOnline, backendEmails, gradeAndSenderItems, policySources, connected, settings.senders])
 
   const go = (next: View) => {
     setView(next)
@@ -233,17 +309,43 @@ export default function SchoolPostApp() {
     dialog.current?.showModal()
   }
 
-  const toggleItemDone = (itemId: string) => {
-    setItems(prev =>
-      prev.map(item =>
-        item.id === itemId
-          ? { ...item, status: item.status === 'done' ? 'open' : 'done' }
-          : item,
-      ),
-    )
+  const persistSettings = async (nextSettings: HouseholdSettings) => {
+    setSettings(nextSettings)
+    if (!backendOnline) return
+    try {
+      await saveSettings(nextSettings)
+      await refreshFromBackend()
+    } catch {
+      setNotice('Unable to save settings to the backend right now.')
+    }
   }
 
-  const resolveReviewItem = (item: SchoolItem) => {
+  const toggleItemDone = async (itemId: string) => {
+    const target = items.find(i => i.id === itemId)
+    if (!target) return
+    const nextStatus = target.status === 'done' ? 'open' : 'done'
+
+    setItems(prev =>
+      prev.map(item => (item.id === itemId ? { ...item, status: nextStatus } : item)),
+    )
+
+    if (backendOnline) {
+      try {
+        await patchItem(itemId, { status: nextStatus })
+        const digest = await fetchReminderPreview()
+        setReminderDigest(digest)
+      } catch {
+        setItems(prev =>
+          prev.map(item =>
+            item.id === itemId ? { ...item, status: target.status } : item,
+          ),
+        )
+        setNotice('Could not update item status on backend.')
+      }
+    }
+  }
+
+  const resolveReviewItem = async (item: SchoolItem) => {
     const draft = reviewDrafts[item.id]
     const nextDate = draft?.due_date ?? item.due_date ?? ''
     const nextTime = draft?.due_time ?? item.due_time ?? ''
@@ -252,6 +354,24 @@ export default function SchoolPostApp() {
     if (!nextDate) {
       setNotice('Please select a due date before adding this item to Priorities.')
       return
+    }
+
+    if (backendOnline) {
+      try {
+        await patchItem(item.id, {
+          due_date: nextDate,
+          due_time: nextTime || null,
+          grades: [nextGrade],
+          needs_review: false,
+          review_reason: null,
+        })
+        await refreshFromBackend()
+        setNotice(`"${item.title}" confirmed and saved to School priorities.`)
+        return
+      } catch {
+        setNotice('Failed to save review resolution to backend.')
+        return
+      }
     }
 
     setItems(prev =>
@@ -271,13 +391,114 @@ export default function SchoolPostApp() {
     setNotice(`"${item.title}" confirmed and added to School priorities.`)
   }
 
+  const handleLoadSampleBackendData = async () => {
+    if (!backendOnline) return
+    setSyncing(true)
+    try {
+      const res = await seedDemoHousehold()
+      await refreshFromBackend()
+      setNotice(
+        res.ingested_emails > 0
+          ? `Loaded ${res.ingested_emails} sample school emails through the extraction pipeline.`
+          : 'Sample school emails are already loaded.',
+      )
+    } catch {
+      setNotice('Could not load sample emails from backend.')
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  const connectOrSyncGmail = async () => {
+    setAuthExpired(false)
+    if (!backendOnline) {
+      const stamp = 'Just now'
+      setConnected(true)
+      setLastSyncedAt(stamp)
+      setParents(prev =>
+        prev.map(p =>
+          p.id === 'parent-1' ? { ...p, connected: true, last_synced_at: stamp } : p,
+        ),
+      )
+      setNotice(
+        'Demo Gmail connected (gmail.readonly scope). Showing local sample messages.',
+      )
+      return
+    }
+
+    setSyncing(true)
+    try {
+      await saveSettings(settings)
+      const activeParent = parents.find(p => p.connected)
+      if (!activeParent) {
+        const oauth = await startGoogleOAuth()
+        if (oauth.auth_url.includes('accounts.google.com') && !oauth.auth_url.includes('client_id=')) {
+          // Mock OAuth flow on local backend
+          const parent = await completeMockGoogleOAuth('demo-code', oauth.state)
+          await seedDemoHousehold()
+          await syncParentGmail(parent.id)
+          await refreshFromBackend()
+          setNotice('Connected read-only Gmail (demo mode) and synced school mail.')
+        } else {
+          window.location.href = oauth.auth_url
+        }
+      } else {
+        const result = await syncParentGmail(activeParent.id)
+        await refreshFromBackend()
+        setNotice(
+          `Synced ${result.synced_emails} new email(s); skipped ${result.skipped_duplicates} duplicate(s).`,
+        )
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setAuthExpired(true)
+        setNotice('Your Google sign-in has expired. Please reconnect Gmail.')
+      } else {
+        setNotice('Sync failed. Please verify backend status and try again.')
+      }
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  const disconnectGmail = async () => {
+    if (!backendOnline) {
+      setConnected(false)
+      setLastSyncedAt(null)
+      setConfirmDisconnect(false)
+      setParents(prev =>
+        prev.map(p =>
+          p.id === 'parent-1' ? { ...p, connected: false, last_synced_at: null } : p,
+        ),
+      )
+      setNotice('Demo account disconnected and your sample session tokens were cleared.')
+      return
+    }
+
+    const activeParent = parents.find(p => p.connected)
+    if (!activeParent) {
+      setConfirmDisconnect(false)
+      return
+    }
+
+    try {
+      await disconnectParentGmail(activeParent.id)
+      setConfirmDisconnect(false)
+      setAuthExpired(false)
+      await refreshFromBackend()
+      setNotice('Gmail disconnected, access revoked, and stored parent data deleted.')
+    } catch {
+      setNotice('Failed to disconnect Gmail account.')
+    }
+  }
+
   const ask = (raw: string) => {
     const q = raw.trim()
     if (!q) return
     const lower = q.toLowerCase()
     let sources: EmailSource[] = []
     let answer =
-      'I couldn’t find an answer to that in your sample school emails. Try checking with the school office directly.'
+      'I couldn’t find an answer to that in your school emails. Try checking with the school office directly.'
     let refused = true
 
     if (
@@ -301,18 +522,30 @@ export default function SchoolPostApp() {
           .join('\n')
       }
     } else if (/spelling bee/.test(lower)) {
-      const bee = gradeAndSenderItems.find(t => t.id === 'item-5')
+      const bee = gradeAndSenderItems.find(t =>
+        t.title.toLowerCase().includes('spelling bee'),
+      )
       if (bee && bee.due_date) {
         refused = false
         sources = [itemToSource(bee)]
         answer = `The School Spelling Bee is scheduled for ${formatIsoLong(bee.due_date)} at ${formatTime12h(bee.due_time) ?? 'the posted time'}. ${bee.action_needed} (Updated from "${bee.email_subject}", sent ${formatIsoShort(bee.email_sent_date)}.)`
       }
     } else if (/dress code|spirit wear|\bwear\b/.test(lower) && /friday/.test(lower)) {
-      const policy = policySources.find(p => p.id === 'policy-dress-code')
-      if (policy && senderAllowed(policy.sender)) {
+      const dbPolicy = backendEmails.find(e =>
+        e.subject.toLowerCase().includes('spirit wear'),
+      )
+      if (dbPolicy) {
         refused = false
-        sources = [policy]
-        answer = `${policy.summary} (Source: "${policy.subject}", sent ${formatIsoShort(policy.email_sent_date)}.)`
+        const src = backendEmailToSource(dbPolicy)
+        sources = [src]
+        answer = `${dbPolicy.clean_text} (Source: "${dbPolicy.subject}", sent ${formatIsoShort(dbPolicy.email_sent_date)}.)`
+      } else {
+        const policy = policySources.find(p => p.id === 'policy-dress-code')
+        if (policy && senderAllowed(policy.sender)) {
+          refused = false
+          sources = [policy]
+          answer = `${policy.summary} (Source: "${policy.subject}", sent ${formatIsoShort(policy.email_sent_date)}.)`
+        }
       }
     } else if (/drop-?off|carline|tardy|bell|doors open/.test(lower)) {
       const policy = policySources.find(p => p.id === 'policy-carline')
@@ -322,18 +555,13 @@ export default function SchoolPostApp() {
         answer = `${policy.summary} (Source: "${policy.subject}", sent ${formatIsoShort(policy.email_sent_date)}.)`
       }
     } else if (/book fair/.test(lower)) {
-      const bf = gradeAndSenderItems.find(t => t.id === 'item-4')
+      const bf = gradeAndSenderItems.find(t =>
+        t.title.toLowerCase().includes('book fair'),
+      )
       if (bf && bf.due_date) {
         refused = false
         sources = [itemToSource(bf)]
-        answer = `The Scholastic Book Fair runs ${formatIsoLong(bf.due_date)}${bf.event_end_date ? ` through ${formatIsoLong(bf.event_end_date)}` : ''}. ${bf.action_needed} (Source: "${bf.email_subject}", sent ${formatIsoShort(bf.email_sent_date)}.)`
-      }
-    } else if (/picture|retake/.test(lower)) {
-      const pic = gradeAndSenderItems.find(t => t.id === 'item-7')
-      if (pic) {
-        refused = false
-        sources = [itemToSource(pic)]
-        answer = `Spring Picture Day retakes do not have a confirmed date yet — the email states the date is TBD. It is currently flagged under Needs review. (Source: "${pic.email_subject}", sent ${formatIsoShort(pic.email_sent_date)}.)`
+        answer = `The Scholastic Book Fair starts ${formatIsoLong(bf.due_date)}${bf.event_end_date ? ` through ${formatIsoLong(bf.event_end_date)}` : ''}. ${bf.action_needed} (Source: "${bf.email_subject}", sent ${formatIsoShort(bf.email_sent_date)}.)`
       }
     }
 
@@ -342,7 +570,7 @@ export default function SchoolPostApp() {
     go('Chat')
   }
 
-  const addSender = (e: FormEvent) => {
+  const addSender = async (e: FormEvent) => {
     e.preventDefault()
     const value = draftSender.trim().toLowerCase()
     if (!/^(?:[a-z0-9._%+-]+@)?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(value)) {
@@ -353,35 +581,10 @@ export default function SchoolPostApp() {
       setNotice('That sender is already in your allowlist.')
       return
     }
-    setSettings(s => ({ ...s, senders: [...s.senders, value] }))
+    const updated = { ...settings, senders: [...settings.senders, value] }
     setDraftSender('')
+    await persistSettings(updated)
     setNotice('School sender added.')
-  }
-
-  const connectDemoGmail = () => {
-    const stamp = 'Just now'
-    setConnected(true)
-    setLastSyncedAt(stamp)
-    setParents(prev =>
-      prev.map(p =>
-        p.id === 'parent-1' ? { ...p, connected: true, last_synced_at: stamp } : p,
-      ),
-    )
-    setNotice(
-      'Demo Gmail connected (gmail.readonly scope). Showing sample school messages only.',
-    )
-  }
-
-  const disconnectDemoGmail = () => {
-    setConnected(false)
-    setLastSyncedAt(null)
-    setConfirmDisconnect(false)
-    setParents(prev =>
-      prev.map(p =>
-        p.id === 'parent-1' ? { ...p, connected: false, last_synced_at: null } : p,
-      ),
-    )
-    setNotice('Demo account disconnected and your sample session tokens were cleared.')
   }
 
   const sourceRow = (s: EmailSource) => (
@@ -556,12 +759,12 @@ export default function SchoolPostApp() {
           <div className="rounded-2xl border border-[#f1df9f] bg-[#fff5d5] p-3.5">
             <div className="flex items-center gap-2 text-sm font-extrabold text-[#6d4c0b]">
               <Icon name="shield" size={17} />
-              {connected ? 'Demo connected' : 'Demo mode'}
+              {backendOnline ? (connected ? 'API · Connected' : 'API · Ready') : 'Preview mode'}
             </div>
             <p className={`mt-1 text-sm leading-5 ${muted}`}>
-              {connected
-                ? 'Read-only preview using sample school emails.'
-                : 'Sample mail only. No inbox access.'}
+              {backendOnline
+                ? 'Synced with FastAPI & SQLite (gmail.readonly).'
+                : 'Backend offline — showing local sample data.'}
             </p>
           </div>
           <div className="mt-4 flex items-center gap-2.5 border-t border-line px-1 pt-4">
@@ -601,6 +804,21 @@ export default function SchoolPostApp() {
         </header>
 
         <main className="mx-auto max-w-[1440px] px-4 pt-6 pb-10 sm:px-7 lg:px-9 lg:pt-8">
+          {authExpired && (
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-[#f2c6d4] bg-[#ffe6ec] px-4 py-3 text-sm text-[#862f53]">
+              <p className="font-extrabold">
+                Your Google sign-in expired. Reconnect Gmail to continue syncing school mail.
+              </p>
+              <button
+                type="button"
+                onClick={() => go('Connect Gmail')}
+                className="min-h-10 rounded-xl bg-[#862f53] px-3.5 text-sm font-extrabold text-white"
+              >
+                Reconnect Gmail
+              </button>
+            </div>
+          )}
+
           {view === 'Home' ? (
             <>
               <section className="grid grid-cols-[minmax(0,1fr)_minmax(0,0.65fr)] items-center gap-x-1 overflow-hidden rounded-[26px] bg-gradient-to-br from-[#5639ce] to-[#634bd2] p-4 text-white shadow-[0_4px_0_#3e2aab] sm:min-h-[244px] sm:gap-x-4 sm:px-8 sm:py-4">
@@ -634,6 +852,36 @@ export default function SchoolPostApp() {
                   <Icon name="arrow" size={16} />
                 </button>
               </section>
+
+              {backendOnline && items.length === 0 && (
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-line bg-white px-5 py-4 shadow-[0_2px_0_#eae5fa]">
+                  <div>
+                    <p className="font-display text-xl font-bold">
+                      No school emails synced yet
+                    </p>
+                    <p className={`text-sm ${muted}`}>
+                      Connect Gmail or load made-up sample school emails to test priorities and extraction.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={syncing}
+                      onClick={handleLoadSampleBackendData}
+                      className={primary}
+                    >
+                      {syncing ? 'Loading…' : 'Load sample school mail'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => go('Connect Gmail')}
+                      className={secondary}
+                    >
+                      Connect Gmail
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {reviewItems.length > 0 && (
                 <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-[#f0df9f] bg-[#fff5d5] px-4 py-3 sm:px-5">
@@ -788,7 +1036,7 @@ export default function SchoolPostApp() {
                       Ask SchoolPost
                     </h2>
                     <p className={`mt-1.5 text-sm leading-5 ${muted}`}>
-                      Get quick answers from sample school emails, with sources you can check.
+                      Get quick answers from school emails, with sources you can check.
                     </p>
                     <div className="mt-4 grid gap-2">
                       {[
@@ -814,14 +1062,14 @@ export default function SchoolPostApp() {
                       School mail
                     </h2>
                     <p className={`mt-1.5 text-sm ${muted}`}>
-                      Open a sample note from school.
+                      Open a note from school.
                     </p>
                     <div className="mt-2 divide-y divide-line">
                       {recentMail.length ? (
                         recentMail.map(sourceRow)
                       ) : (
                         <p className={`py-3 text-sm ${muted}`}>
-                          No sample mail matches your configured senders.
+                          No matching school mail yet.
                         </p>
                       )}
                     </div>
@@ -1248,7 +1496,9 @@ export default function SchoolPostApp() {
                       Family preferences
                     </h2>
                     <p className={`mt-1 text-sm ${muted}`}>
-                      Changes apply to this demo session. Reminders and time zones will sync to the backend in Phase 5.
+                      {backendOnline
+                        ? 'Saved automatically to SQLite for your household.'
+                        : 'Preview mode — changes apply to this browser session.'}
                     </p>
                     <div className="mt-5 grid gap-4 sm:grid-cols-2">
                       <label className="grid gap-2 text-sm font-bold sm:col-span-2">
@@ -1256,7 +1506,10 @@ export default function SchoolPostApp() {
                         <input
                           value={settings.school_name}
                           onChange={e =>
-                            setSettings(s => ({ ...s, school_name: e.target.value }))
+                            persistSettings({
+                              ...settings,
+                              school_name: e.target.value,
+                            })
                           }
                           className="min-h-11 rounded-xl border border-line px-3 text-sm font-normal"
                         />
@@ -1266,7 +1519,10 @@ export default function SchoolPostApp() {
                         <select
                           value={settings.child_grade}
                           onChange={e =>
-                            setSettings(s => ({ ...s, child_grade: e.target.value }))
+                            persistSettings({
+                              ...settings,
+                              child_grade: e.target.value,
+                            })
                           }
                           className="min-h-11 rounded-xl border border-line px-3 text-sm font-normal"
                         >
@@ -1284,7 +1540,10 @@ export default function SchoolPostApp() {
                           type="time"
                           value={settings.reminder_time}
                           onChange={e =>
-                            setSettings(s => ({ ...s, reminder_time: e.target.value }))
+                            persistSettings({
+                              ...settings,
+                              reminder_time: e.target.value,
+                            })
                           }
                           className="min-h-11 min-w-0 rounded-xl border border-line px-3 text-sm font-normal"
                         />
@@ -1294,10 +1553,10 @@ export default function SchoolPostApp() {
                         <select
                           value={settings.school_timezone}
                           onChange={e =>
-                            setSettings(s => ({
-                              ...s,
+                            persistSettings({
+                              ...settings,
                               school_timezone: e.target.value,
-                            }))
+                            })
                           }
                           className="min-h-11 rounded-xl border border-line px-3 text-sm font-normal"
                         >
@@ -1313,10 +1572,10 @@ export default function SchoolPostApp() {
                         <select
                           value={settings.parent_timezone}
                           onChange={e =>
-                            setSettings(s => ({
-                              ...s,
+                            persistSettings({
+                              ...settings,
                               parent_timezone: e.target.value,
-                            }))
+                            })
                           }
                           className="min-h-11 rounded-xl border border-line px-3 text-sm font-normal"
                         >
@@ -1334,16 +1593,51 @@ export default function SchoolPostApp() {
                         type="checkbox"
                         checked={settings.reminder_enabled}
                         onChange={e =>
-                          setSettings(s => ({
-                            ...s,
+                          persistSettings({
+                            ...settings,
                             reminder_enabled: e.target.checked,
-                          }))
+                          })
                         }
                         className="size-4 accent-grape"
                       />
                       Send daily summary reminder at{' '}
                       {formatTime12h(settings.reminder_time) ?? settings.reminder_time}
                     </label>
+                  </section>
+
+                  <section className={`${card} p-5 sm:p-6`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="font-display text-xl font-bold">
+                        Daily reminder preview
+                      </h2>
+                      <span className="rounded-full bg-[#fff1c8] px-3 py-1 text-xs font-extrabold text-[#6d4c0b]">
+                        {settings.reminder_enabled
+                          ? `Scheduled ${formatTime12h(settings.reminder_time)} (${settings.school_timezone})`
+                          : 'Paused'}
+                      </span>
+                    </div>
+                    {reminderDigest ? (
+                      <>
+                        <div className="mt-3 flex flex-wrap gap-2 text-xs font-extrabold">
+                          <span className="rounded-full bg-[#ffe6ec] px-2.5 py-1 text-[#862f53]">
+                            {reminderDigest.overdue_count} Overdue
+                          </span>
+                          <span className="rounded-full bg-[#fff1c8] px-2.5 py-1 text-[#6d4c0b]">
+                            {reminderDigest.due_soon_count} Due soon
+                          </span>
+                          <span className="rounded-full bg-lavender px-2.5 py-1 text-grape-dark">
+                            {reminderDigest.needs_review_count} Needs review
+                          </span>
+                        </div>
+                        <pre className="mt-3 rounded-xl border border-line bg-paper p-3.5 font-sans text-sm leading-6 whitespace-pre-wrap text-ink">
+                          {reminderDigest.summary_text}
+                        </pre>
+                      </>
+                    ) : (
+                      <p className={`mt-2 text-sm ${muted}`}>
+                        Start the FastAPI backend to preview the live SQLite daily digest.
+                      </p>
+                    )}
                   </section>
 
                   <section className={`${card} p-5 sm:p-6`}>
@@ -1357,28 +1651,34 @@ export default function SchoolPostApp() {
                       Multiple parents in the same household share priorities while staying isolated from every other household.
                     </p>
                     <ul className="mt-4 space-y-2">
-                      {parents.map(p => (
-                        <li
-                          key={p.id}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-paper px-3.5 py-3 text-sm"
-                        >
-                          <div>
-                            <p className="font-extrabold">{p.name}</p>
-                            <p className={muted}>{p.email}</p>
-                          </div>
-                          <span
-                            className={`rounded-full px-2.5 py-1 text-xs font-extrabold ${
-                              p.connected
-                                ? 'bg-[#dff7ed] text-[#235944]'
-                                : 'bg-white text-quiet border border-line'
-                            }`}
-                          >
-                            {p.connected
-                              ? `Gmail synced · ${p.last_synced_at}`
-                              : 'Not connected'}
-                          </span>
+                      {parents.length === 0 ? (
+                        <li className={`rounded-xl bg-paper px-3.5 py-3 text-sm ${muted}`}>
+                          No Gmail accounts connected to this household yet.
                         </li>
-                      ))}
+                      ) : (
+                        parents.map(p => (
+                          <li
+                            key={p.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-paper px-3.5 py-3 text-sm"
+                          >
+                            <div>
+                              <p className="font-extrabold">{p.name}</p>
+                              <p className={muted}>{p.email}</p>
+                            </div>
+                            <span
+                              className={`rounded-full px-2.5 py-1 text-xs font-extrabold ${
+                                p.connected
+                                  ? 'bg-[#dff7ed] text-[#235944]'
+                                  : 'border border-line bg-white text-quiet'
+                              }`}
+                            >
+                              {p.connected
+                                ? `Gmail synced${p.last_synced_at ? ` · ${p.last_synced_at}` : ''}`
+                                : 'Not connected'}
+                            </span>
+                          </li>
+                        ))
+                      )}
                     </ul>
                   </section>
 
@@ -1388,8 +1688,8 @@ export default function SchoolPostApp() {
                     </h2>
                     <p className={`mt-1 text-sm ${muted}`}>
                       {connected
-                        ? `Demo account connected (last synced: ${lastSyncedAt}).`
-                        : 'No account is connected in this preview.'}
+                        ? `Gmail connected${lastSyncedAt ? ` (last synced: ${lastSyncedAt})` : ''}.`
+                        : 'No account is connected.'}
                     </p>
                     <div className="mt-3 flex flex-wrap gap-2">
                       <button
@@ -1397,7 +1697,7 @@ export default function SchoolPostApp() {
                         className={secondary}
                         onClick={() => go('Connect Gmail')}
                       >
-                        {connected ? 'Manage school senders' : 'Preview Gmail setup'}
+                        {connected ? 'Manage school senders' : 'Set up Gmail'}
                       </button>
                       {connected && !confirmDisconnect && (
                         <button
@@ -1420,7 +1720,7 @@ export default function SchoolPostApp() {
                         <div className="mt-3 flex gap-2">
                           <button
                             type="button"
-                            onClick={disconnectDemoGmail}
+                            onClick={disconnectGmail}
                             className="min-h-10 rounded-xl bg-[#862f53] px-3.5 text-sm font-extrabold text-white"
                           >
                             Yes, disconnect
@@ -1467,10 +1767,10 @@ export default function SchoolPostApp() {
                           type="button"
                           aria-label={`Remove ${s}`}
                           onClick={() =>
-                            setSettings(st => ({
-                              ...st,
-                              senders: st.senders.filter(x => x !== s),
-                            }))
+                            persistSettings({
+                              ...settings,
+                              senders: settings.senders.filter(x => x !== s),
+                            })
                           }
                           className="grid size-11 shrink-0 place-items-center rounded-xl text-grape-dark hover:bg-lavender"
                         >
@@ -1501,8 +1801,8 @@ export default function SchoolPostApp() {
                     <button
                       type="button"
                       className={`${primary} inline-flex items-center gap-2 disabled:bg-lavender disabled:text-quiet`}
-                      disabled={!settings.senders.length}
-                      onClick={connectDemoGmail}
+                      disabled={!settings.senders.length || syncing}
+                      onClick={connectOrSyncGmail}
                     >
                       <span
                         aria-hidden="true"
@@ -1510,13 +1810,27 @@ export default function SchoolPostApp() {
                       >
                         G
                       </span>
-                      {connected ? 'Sync sample mail now' : 'Sign in with Google (demo)'}
+                      {syncing
+                        ? 'Syncing…'
+                        : connected
+                          ? 'Sync school mail now'
+                          : 'Sign in with Google'}
                     </button>
+                    {backendOnline && (
+                      <button
+                        type="button"
+                        disabled={syncing}
+                        onClick={handleLoadSampleBackendData}
+                        className={secondary}
+                      >
+                        Load sample school mail
+                      </button>
+                    )}
                     {connected && (
                       <button
                         type="button"
                         className={secondary}
-                        onClick={disconnectDemoGmail}
+                        onClick={disconnectGmail}
                       >
                         Disconnect
                       </button>
@@ -1547,7 +1861,7 @@ export default function SchoolPostApp() {
       >
         <div className="flex items-start justify-between gap-3">
           <div>
-            <p className={`${label} text-grape-dark`}>Sample school mail</p>
+            <p className={`${label} text-grape-dark`}>School mail source</p>
             <h2 id="source-title" className="mt-2 font-display text-2xl font-bold">
               {modalSource?.subject}
             </h2>
@@ -1578,7 +1892,7 @@ export default function SchoolPostApp() {
             </blockquote>
 
             <div className="mt-4 space-y-2 border-t border-line pt-4 text-base leading-6">
-              <p>{modalSource.summary}</p>
+              <p className="whitespace-pre-line">{modalSource.summary}</p>
               {modalSource.due_date && (
                 <p className="font-extrabold">
                   Due: {formatIsoLong(modalSource.due_date)}
@@ -1602,9 +1916,11 @@ export default function SchoolPostApp() {
                 <ul className="mt-1.5 space-y-1">
                   {modalSource.history.map((h, idx) => (
                     <li key={idx}>
-                      <span className="font-bold">{formatIsoShort(h.changed_at)}:</span>{' '}
+                      <span className="font-bold">
+                        {h.changed_at.slice(0, 10)}:
+                      </span>{' '}
                       {h.note}{' '}
-                      <span className={muted}>(Earlier: “{h.source_subject}”)</span>
+                      <span className={muted}>(Source: “{h.source_subject}”)</span>
                     </li>
                   ))}
                 </ul>

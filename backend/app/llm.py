@@ -131,6 +131,11 @@ class MockLLMProvider(LLMProvider):
         subject = re.sub(r"(?i)^(?:fwd?|fw|re)\s*:\s*", "", email.subject).strip()
         combined = f"{subject}\n{text}"
 
+        # Ignore pure informational policy/guideline emails with no specific due item
+        lower = combined.lower()
+        if "policy reminder" in lower or "guidelines" in lower:
+            return []
+
         # Detect grades
         grades: list[str] = []
         if re.search(r"(?i)\ball\s+grades\b|\ball\s+students\b|\ball\s+families\b", combined):

@@ -9,6 +9,7 @@ from typing import Optional
 from zoneinfo import ZoneInfo
 
 from .models import (
+    EmailSummary,
     HouseholdSettingsModel,
     ItemHistoryEntry,
     ItemStatus,
@@ -413,6 +414,30 @@ class Database:
                 "DELETE FROM parents WHERE household_id = ? AND id = ?",
                 (household_id, parent_id),
             )
+
+    def list_emails(self, household_id: str, limit: int = 25) -> list[EmailSummary]:
+        rows = self.conn.execute(
+            """
+            SELECT id, source_message_id, sender, subject, email_sent_date, clean_text, links_json
+            FROM emails
+            WHERE household_id = ?
+            ORDER BY email_sent_date DESC, created_at DESC
+            LIMIT ?
+            """,
+            (household_id, limit),
+        ).fetchall()
+        return [
+            EmailSummary(
+                id=r["id"],
+                source_message_id=r["source_message_id"],
+                sender=r["sender"],
+                subject=r["subject"],
+                email_sent_date=r["email_sent_date"],
+                clean_text=r["clean_text"],
+                links=json.loads(r["links_json"]),
+            )
+            for r in rows
+        ]
 
     def _row_to_item(
         self,
