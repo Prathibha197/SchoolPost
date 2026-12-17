@@ -4,12 +4,15 @@ import json
 import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from .cleaner import clean_email
 from .db import Database
 from .llm import LLMProvider
 from .models import CleanedEmail, ExtractedItemCandidate, RawEmailInput, SchoolItem
+
+if TYPE_CHECKING:
+    from .vectorstore import VectorStore
 
 WEEKDAYS = {
     "monday": 0,
@@ -106,6 +109,7 @@ def ingest_email(
     raw_email: RawEmailInput,
     today_override: Optional[date] = None,
     owner_parent_id: Optional[str] = None,
+    vector_store: Optional["VectorStore"] = None,
 ) -> list[SchoolItem]:
     """
     Clean an incoming email, extract schema-validated items, merge/override duplicates,
@@ -129,6 +133,19 @@ def ingest_email(
         links=cleaned.links,
         owner_parent_id=owner_parent_id,
     )
+
+    if vector_store is not None and cleaned.clean_text:
+        emb = llm.embed_texts([f"{cleaned.subject}\n{cleaned.clean_text}"])[0]
+        vector_store.upsert_email(
+            household_id=household_id,
+            owner_parent_id=owner_parent_id,
+            source_message_id=cleaned.message_id,
+            sender=cleaned.sender,
+            subject=cleaned.subject,
+            email_sent_date=cleaned.effective_sent_date,
+            clean_text=cleaned.clean_text,
+            embedding=emb,
+        )
 
     candidates = llm.extract_items(cleaned, settings.school_timezone)
     affected_ids: list[str] = []

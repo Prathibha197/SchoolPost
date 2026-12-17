@@ -13,6 +13,7 @@ import {
   patchItem,
   saveSettings,
   seedDemoHousehold,
+  sendChatQuestion,
   startGoogleOAuth,
   syncParentGmail,
 } from '../api-client'
@@ -152,6 +153,7 @@ export default function SchoolPostApp() {
   const [today, setToday] = useState(() => new Date(2026, 9, 12, 12))
   const [backendOnline, setBackendOnline] = useState(false)
   const [syncing, setSyncing] = useState(false)
+  const [asking, setAsking] = useState(false)
   const [authExpired, setAuthExpired] = useState(false)
 
   const [items, setItems] = useState<SchoolItem[]>(() =>
@@ -492,9 +494,50 @@ export default function SchoolPostApp() {
     }
   }
 
-  const ask = (raw: string) => {
+  const ask = async (raw: string) => {
     const q = raw.trim()
     if (!q) return
+
+    if (backendOnline) {
+      setAsking(true)
+      setQuestion('')
+      go('Chat')
+      try {
+        const res = await sendChatQuestion(q)
+        const sources: EmailSource[] = res.sources.map(s => ({
+          id: s.source_message_id,
+          source_message_id: s.source_message_id,
+          subject: s.subject,
+          sender: s.sender,
+          email_sent_date: s.email_sent_date,
+          summary: s.source_quote,
+          source_quote: s.source_quote,
+          due_date: s.due_date ?? null,
+          due_time: s.due_time ?? null,
+          link: s.link ?? null,
+        }))
+        setConversation(c => [
+          ...c,
+          { question: q, answer: res.answer, refused: res.refused, sources },
+        ])
+        return
+      } catch {
+        setConversation(c => [
+          ...c,
+          {
+            question: q,
+            answer:
+              'Could not reach the SchoolPost chat service. Check that the backend server is running and try again.',
+            refused: true,
+            sources: [],
+          },
+        ])
+        return
+      } finally {
+        setAsking(false)
+      }
+    }
+
     const lower = q.toLowerCase()
     let sources: EmailSource[] = []
     let answer =
@@ -531,21 +574,11 @@ export default function SchoolPostApp() {
         answer = `The School Spelling Bee is scheduled for ${formatIsoLong(bee.due_date)} at ${formatTime12h(bee.due_time) ?? 'the posted time'}. ${bee.action_needed} (Updated from "${bee.email_subject}", sent ${formatIsoShort(bee.email_sent_date)}.)`
       }
     } else if (/dress code|spirit wear|\bwear\b/.test(lower) && /friday/.test(lower)) {
-      const dbPolicy = backendEmails.find(e =>
-        e.subject.toLowerCase().includes('spirit wear'),
-      )
-      if (dbPolicy) {
+      const policy = policySources.find(p => p.id === 'policy-dress-code')
+      if (policy && senderAllowed(policy.sender)) {
         refused = false
-        const src = backendEmailToSource(dbPolicy)
-        sources = [src]
-        answer = `${dbPolicy.clean_text} (Source: "${dbPolicy.subject}", sent ${formatIsoShort(dbPolicy.email_sent_date)}.)`
-      } else {
-        const policy = policySources.find(p => p.id === 'policy-dress-code')
-        if (policy && senderAllowed(policy.sender)) {
-          refused = false
-          sources = [policy]
-          answer = `${policy.summary} (Source: "${policy.subject}", sent ${formatIsoShort(policy.email_sent_date)}.)`
-        }
+        sources = [policy]
+        answer = `${policy.summary} (Source: "${policy.subject}", sent ${formatIsoShort(policy.email_sent_date)}.)`
       }
     } else if (/drop-?off|carline|tardy|bell|doors open/.test(lower)) {
       const policy = policySources.find(p => p.id === 'policy-carline')
@@ -1332,6 +1365,11 @@ export default function SchoolPostApp() {
                           </div>
                         </article>
                       ))}
+                      {asking && (
+                        <p className={`rounded-2xl bg-lavender p-4 text-sm font-bold text-grape-dark`}>
+                          Checking your school emails…
+                        </p>
+                      )}
                     </div>
                     <div
                       className="flex flex-wrap gap-2"

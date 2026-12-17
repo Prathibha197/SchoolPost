@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 from zoneinfo import ZoneInfo
 
 from .db import Database
 from .extractor import ingest_email
 from .llm import LLMProvider
 from .models import HouseholdSettingsModel, RawEmailInput
+
+if TYPE_CHECKING:
+    from .vectorstore import VectorStore
 
 
 def build_demo_raw_emails(today: Optional[date] = None, tz_name: str = "America/Chicago") -> list[RawEmailInput]:
@@ -128,6 +131,7 @@ def seed_demo_household(
     llm: LLMProvider,
     household_id: str = "household-demo",
     owner_parent_id: Optional[str] = None,
+    vector_store: Optional["VectorStore"] = None,
 ) -> int:
     settings = db.ensure_household(household_id)
     if not settings.senders:
@@ -153,6 +157,7 @@ def seed_demo_household(
                 household_id=household_id,
                 raw_email=raw,
                 owner_parent_id=owner_parent_id,
+                vector_store=vector_store,
             )
             ingested += 1
     return ingested

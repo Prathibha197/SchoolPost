@@ -6,7 +6,7 @@ import re
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from email.utils import parseaddr
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 from urllib.parse import urlencode
 
 import httpx
@@ -16,6 +16,9 @@ from .db import Database
 from .extractor import ingest_email
 from .llm import LLMProvider
 from .models import RawEmailInput, SyncResult
+
+if TYPE_CHECKING:
+    from .vectorstore import VectorStore
 
 GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -295,6 +298,7 @@ def sync_parent_gmail(
     cipher: TokenCipher,
     household_id: str,
     parent_id: str,
+    vector_store: Optional["VectorStore"] = None,
 ) -> SyncResult:
     parent = db.get_parent_row(household_id, parent_id)
     enc = parent["encrypted_token"]
@@ -347,6 +351,7 @@ def sync_parent_gmail(
             household_id=household_id,
             raw_email=raw,
             owner_parent_id=parent_id,
+            vector_store=vector_store,
         )
         synced_emails += 1
         items_affected += len(affected)
@@ -366,6 +371,7 @@ def disconnect_parent_gmail(
     cipher: TokenCipher,
     household_id: str,
     parent_id: str,
+    vector_store: Optional["VectorStore"] = None,
 ) -> None:
     parent = db.get_parent_row(household_id, parent_id)
     enc = parent["encrypted_token"]
@@ -376,4 +382,6 @@ def disconnect_parent_gmail(
             gmail.revoke_token(token_to_revoke)
         except ValueError:
             pass
+    if vector_store is not None:
+        vector_store.delete_by_parent(household_id, parent_id)
     db.delete_parent_data(household_id, parent_id)

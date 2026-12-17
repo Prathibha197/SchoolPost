@@ -24,6 +24,8 @@ from .gmail import (
 )
 from .llm import GeminiLLMProvider, LLMProvider, MockLLMProvider
 from .models import (
+    ChatRequest,
+    ChatResponse,
     EmailSummary,
     HouseholdSettingsModel,
     ItemStatus,
@@ -35,7 +37,9 @@ from .models import (
     SchoolItem,
     SyncResult,
 )
+from .qa import answer_question
 from .reminders import build_daily_reminder
+from .vectorstore import VectorStore
 
 
 def create_llm_provider() -> LLMProvider:
@@ -65,6 +69,7 @@ def create_app(
     llm: LLMProvider | None = None,
     gmail: GmailProvider | None = None,
     cipher: TokenCipher | None = None,
+    vector_store: VectorStore | None = None,
 ) -> FastAPI:
     cfg = get_settings()
     database = db or Database(cfg.db_path)
@@ -72,8 +77,11 @@ def create_app(
     provider = llm or create_llm_provider()
     gmail_provider = gmail or create_gmail_provider()
     token_cipher = cipher or TokenCipher(cfg.encryption_key or None)
+    vstore = vector_store or VectorStore(
+        ":memory:" if cfg.db_path == ":memory:" else cfg.chroma_path
+    )
 
-    app = FastAPI(title="School Post API", version="0.5.0")
+    app = FastAPI(title="School Post API", version="0.6.0")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[cfg.frontend_url, "http://localhost:3000"],
@@ -85,6 +93,7 @@ def create_app(
     app.state.llm = provider
     app.state.gmail = gmail_provider
     app.state.cipher = token_cipher
+    app.state.vector_store = vstore
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -170,6 +179,7 @@ def create_app(
                 cipher=token_cipher,
                 household_id=household_id,
                 parent_id=parent_id,
+                vector_store=vstore,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -185,6 +195,7 @@ def create_app(
                 cipher=token_cipher,
                 household_id=household_id,
                 parent_id=parent_id,
+                vector_store=vstore,
             )
             return {"disconnected": True}
         except KeyError as exc:
@@ -229,15 +240,32 @@ def create_app(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @app.post("/api/households/{household_id}/chat", response_model=ChatResponse)
+    def chat_with_school_mail(household_id: str, payload: ChatRequest) -> ChatResponse:
+        try:
+            return answer_question(
+                db=database,
+                llm=provider,
+                vector_store=vstore,
+                household_id=household_id,
+                question=payload.question,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
     @app.post("/api/households/{household_id}/demo/seed")
     def seed_demo(household_id: str) -> dict[str, int]:
-        ingested = seed_demo_household(database, provider, household_id)
+        ingested = seed_demo_household(
+            database, provider, household_id, vector_store=vstore
+        )
         return {"ingested_emails": ingested}
 
     @app.post("/api/households/{household_id}/emails/ingest", response_model=list[SchoolItem])
     def ingest_sample_email(household_id: str, email: RawEmailInput) -> list[SchoolItem]:
         database.ensure_household(household_id)
-        return ingest_email(database, provider, household_id, email)
+        return ingest_email(
+            database, provider, household_id, email, vector_store=vstore
+        )
 
     return app
 

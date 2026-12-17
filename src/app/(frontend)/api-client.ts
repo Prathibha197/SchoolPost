@@ -146,3 +146,31 @@ export function seedDemoHousehold(
     method: 'POST',
   })
 }
+
+export interface BackendChatSource {
+  source_message_id: string
+  subject: string
+  sender: string
+  email_sent_date: string
+  source_quote: string
+  due_date?: string | null
+  due_time?: string | null
+  link?: string | null
+}
+
+export interface BackendChatResponse {
+  answer: string
+  refused: boolean
+  route: 'database' | 'retrieval' | 'both'
+  sources: BackendChatSource[]
+}
+
+export function sendChatQuestion(
+  question: string,
+  householdId = DEFAULT_HOUSEHOLD_ID,
+): Promise<BackendChatResponse> {
+  return request(`/api/households/${householdId}/chat`, {
+    method: 'POST',
+    body: JSON.stringify({ question }),
+  })
+}

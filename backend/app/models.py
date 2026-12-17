@@ -150,3 +150,26 @@ class ReminderDigest(BaseModel):
     summary_text: str
 
 
+class ChatSource(BaseModel):
+    source_message_id: str
+    subject: str
+    sender: str
+    email_sent_date: str
+    source_quote: str
+    due_date: Optional[str] = None
+    due_time: Optional[str] = None
+    link: Optional[str] = None
+
+
+class ChatRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+
+
+class ChatResponse(BaseModel):
+    answer: str
+    refused: bool
+    route: Literal["database", "retrieval", "both"]
+    sources: list[ChatSource] = Field(default_factory=list)
+
+
+
