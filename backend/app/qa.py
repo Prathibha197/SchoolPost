@@ -74,11 +74,12 @@ def _match_db_items(
     q_words = _keywords(question)
     if not q_words:
         return []
+    min_hits = 1 if len(q_words) <= 1 else 2
     scored: list[tuple[int, SchoolItem]] = []
     for item in items:
         hay = f"{item.title} {item.action_needed} {item.email_subject} {item.source_quote}".lower()
         hits = sum(1 for w in q_words if w in hay)
-        if hits > 0:
+        if hits >= min_hits:
             scored.append((hits, item))
     scored.sort(key=lambda pair: pair[0], reverse=True)
     return [pair[1] for pair in scored[:5]]
@@ -114,11 +115,12 @@ def _match_retrieved_chunks(
     if not q_words:
         return []
 
+    min_hits = 1 if len(q_words) <= 1 else 2
     matched: list[tuple[int, RetrievedEmailChunk]] = []
     for chunk in candidates:
         hay = chunk.clean_text.lower()
         hits = sum(1 for w in q_words if w in hay)
-        if hits > 0:
+        if hits >= min_hits:
             matched.append((hits, chunk))
     matched.sort(key=lambda pair: pair[0], reverse=True)
     return [pair[1] for pair in matched[:3]]

@@ -10,12 +10,14 @@ import {
   fetchParents,
   fetchReminderPreview,
   fetchSettings,
+  fetchSystemStatus,
   patchItem,
   saveSettings,
   seedDemoHousehold,
   sendChatQuestion,
   startGoogleOAuth,
   syncParentGmail,
+  type SystemStatus,
 } from '../api-client'
 import {
   buildPolicySources,
@@ -157,6 +159,11 @@ export default function SchoolPostApp() {
   const [view, setView] = useState<View>('Home')
   const [today, setToday] = useState(() => new Date(2026, 9, 12, 12))
   const [backendOnline, setBackendOnline] = useState(false)
+  const [systemStatus, setSystemStatus] = useState<SystemStatus>({
+    ai_mode: 'Mock AI',
+    llm_provider: 'mock',
+    vector_backend: 'sqlite_fallback',
+  })
   const [apiError, setApiError] = useState<string | null>(null)
   const [syncing, setSyncing] = useState(false)
   const [asking, setAsking] = useState(false)
@@ -195,17 +202,39 @@ export default function SchoolPostApp() {
 
   const dialog = useRef<HTMLDialogElement>(null)
   const header = useRef<HTMLHeadingElement>(null)
+  const autoSeededRef = useRef(false)
 
-  const refreshFromBackend = useCallback(async () => {
-    const [loadedSettings, loadedItems, loadedEmails, loadedParents, digest] =
-      await Promise.all([
-        fetchSettings(),
-        fetchItems(),
-        fetchEmails(),
-        fetchParents(),
-        fetchReminderPreview(),
-      ])
+  const refreshFromBackend = useCallback(async (allowAutoSeed = false) => {
+    const [
+      loadedSettings,
+      loadedItems,
+      loadedEmails,
+      loadedParents,
+      digest,
+      sysStatus,
+    ] = await Promise.all([
+      fetchSettings(),
+      fetchItems(),
+      fetchEmails(),
+      fetchParents(),
+      fetchReminderPreview(),
+      fetchSystemStatus(),
+    ])
     setBackendOnline(true)
+    setSystemStatus(sysStatus)
+
+    if (
+      allowAutoSeed &&
+      !autoSeededRef.current &&
+      loadedParents.length === 0 &&
+      loadedItems.length === 0 &&
+      loadedEmails.length === 0
+    ) {
+      autoSeededRef.current = true
+      await seedDemoHousehold()
+      return refreshFromBackend(false)
+    }
+
     setSettings({
       ...DEFAULT_SETTINGS,
       ...loadedSettings,
@@ -241,7 +270,7 @@ export default function SchoolPostApp() {
       }
     }
 
-    refreshFromBackend()
+    refreshFromBackend(true)
       .then(() => setApiError(null))
       .catch(() => {
         // Backend offline: stay gracefully in local sample-data preview mode
@@ -834,12 +863,14 @@ export default function SchoolPostApp() {
           <div className="rounded-2xl border border-[#f1df9f] bg-[#fff5d5] p-3.5">
             <div className="flex items-center gap-2 text-sm font-extrabold text-[#6d4c0b]">
               <Icon name="shield" size={17} />
-              {backendOnline ? (connected ? 'API · Connected' : 'API · Ready') : 'Preview mode'}
+              {connected ? 'Gmail connected' : 'Demo data'}
             </div>
             <p className={`mt-1 text-sm leading-5 ${muted}`}>
-              {backendOnline
-                ? 'Synced with FastAPI & SQLite (gmail.readonly).'
-                : 'Backend offline — showing local sample data.'}
+              {connected
+                ? 'Synced with read-only Gmail access.'
+                : backendOnline
+                  ? 'Using 16 made-up school emails. No Google account required.'
+                  : 'Offline preview with sample school emails.'}
             </p>
           </div>
           <div className="mt-4 flex items-center gap-2.5 border-t border-line px-1 pt-4">
@@ -861,12 +892,19 @@ export default function SchoolPostApp() {
       <div className="min-w-0">
         <header className="border-b border-line bg-white">
           <div className="mx-auto flex min-h-[70px] max-w-[1440px] items-center justify-between gap-3 px-4 sm:px-7 lg:px-9">
-            <p className="flex items-center gap-2 text-sm font-extrabold">
-              <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-[#def2ff] text-[#225878]">
-                <Icon name="book" size={16} />
-              </span>
-              {settings.school_name}
-            </p>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <p className="flex items-center gap-2 text-sm font-extrabold">
+                <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-[#def2ff] text-[#225878]">
+                  <Icon name="book" size={16} />
+                </span>
+                <span className="truncate">{settings.school_name}</span>
+              </p>
+              {!connected && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[#f1df9f] bg-[#fff5d5] px-2.5 py-0.5 text-xs font-extrabold text-[#6d4c0b]">
+                  Demo data
+                </span>
+              )}
+            </div>
             <button
               type="button"
               className={`${secondary} inline-flex shrink-0 items-center gap-2 px-3 whitespace-nowrap sm:px-4`}
@@ -1588,6 +1626,33 @@ export default function SchoolPostApp() {
 
               {view === 'Settings' && (
                 <div className="mt-5 max-w-2xl space-y-5">
+                  <section className={`${card} p-5 sm:p-6`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="font-display text-xl font-bold">
+                          AI &amp; Search engine
+                        </h2>
+                        <p className={`mt-1 text-sm ${muted}`}>
+                          {systemStatus.ai_mode === 'Live AI'
+                            ? 'Using Gemini API (GEMINI_API_KEY active) for extraction, embeddings, and chat.'
+                            : 'Using deterministic Mock AI because GEMINI_API_KEY is not set in backend/.env.'}
+                        </p>
+                      </div>
+                      <span
+                        className={`rounded-full px-3 py-1 text-xs font-extrabold ${
+                          systemStatus.ai_mode === 'Live AI'
+                            ? 'bg-[#dff7ed] text-[#235944]'
+                            : 'border border-[#f1df9f] bg-[#fff5d5] text-[#6d4c0b]'
+                        }`}
+                      >
+                        {systemStatus.ai_mode}
+                      </span>
+                    </div>
+                    <p className={`mt-2 text-xs font-semibold ${muted}`}>
+                      Vector store: <span className="font-mono">{systemStatus.vector_backend}</span>
+                    </p>
+                  </section>
+
                   <section className={`${card} p-5 sm:p-6`}>
                     <h2 className="font-display text-2xl font-bold">
                       Family preferences

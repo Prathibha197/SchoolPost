@@ -133,7 +133,7 @@ class MockLLMProvider(LLMProvider):
 
         # Ignore pure informational policy/guideline emails with no specific due item
         lower = combined.lower()
-        if "policy reminder" in lower or "guidelines" in lower:
+        if "policy reminder" in lower or "guidelines" in lower or "return policy" in lower:
             return []
 
         # Detect grades
@@ -147,14 +147,13 @@ class MockLLMProvider(LLMProvider):
                     grades.append(val)
 
         # Detect type
-        lower = combined.lower()
         if "permission slip" in lower or "sign and return" in lower or "form" in lower:
             item_type = "parent_action"
         elif "quiz" in lower or "test" in lower or "exam" in lower:
             item_type = "test"
         elif "homework" in lower or "packet" in lower:
             item_type = "homework"
-        elif "project" in lower:
+        elif "project" in lower or "diorama" in lower:
             item_type = "project"
         else:
             item_type = "event"

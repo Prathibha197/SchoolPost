@@ -43,6 +43,16 @@ export function fetchHealth(): Promise<{ status: string }> {
   return request('/health')
 }
 
+export interface SystemStatus {
+  ai_mode: 'Live AI' | 'Mock AI'
+  llm_provider: string
+  vector_backend: string
+}
+
+export function fetchSystemStatus(): Promise<SystemStatus> {
+  return request('/api/status')
+}
+
 export function fetchSettings(
   householdId = DEFAULT_HOUSEHOLD_ID,
 ): Promise<HouseholdSettings> {

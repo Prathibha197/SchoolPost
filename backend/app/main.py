@@ -44,7 +44,7 @@ from .vectorstore import VectorStore
 
 def create_llm_provider() -> LLMProvider:
     settings = get_settings()
-    if settings.llm_provider.lower() == "gemini" and settings.gemini_api_key:
+    if settings.llm_provider == "gemini" and settings.gemini_api_key:
         return GeminiLLMProvider(
             api_key=settings.gemini_api_key,
             model=settings.gemini_model,
@@ -98,6 +98,15 @@ def create_app(
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/api/status")
+    def system_status() -> dict[str, object]:
+        is_live = isinstance(provider, GeminiLLMProvider)
+        return {
+            "ai_mode": "Live AI" if is_live else "Mock AI",
+            "llm_provider": "gemini" if is_live else "mock",
+            "vector_backend": vstore.backend_name,
+        }
 
     @app.get("/api/households/{household_id}/settings", response_model=HouseholdSettingsModel)
     def get_household_settings(household_id: str) -> HouseholdSettingsModel:
