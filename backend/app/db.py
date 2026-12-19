@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import functools
 import json
 import sqlite3
+import threading
 import uuid
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -16,6 +18,7 @@ from .models import (
     ItemUpdateRequest,
     ParentPublic,
     PriorityGroup,
+    ReminderDeliveryRecord,
     SchoolItem,
 )
 
@@ -46,14 +49,82 @@ def item_matches_grade(item: SchoolItem, child_grade: str) -> bool:
     return False
 
 
+class _LockedConnection:
+    """Thread-safe wrapper around sqlite3.Connection for FastAPI + APScheduler threads."""
+
+    def __init__(self, conn: sqlite3.Connection, lock: threading.RLock) -> None:
+        self._conn = conn
+        self._lock = lock
+
+    def __enter__(self) -> sqlite3.Connection:
+        self._lock.acquire()
+        try:
+            return self._conn.__enter__()
+        except BaseException:
+            self._lock.release()
+            raise
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> bool | None:
+        try:
+            return self._conn.__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            self._lock.release()
+
+    def execute(self, sql: str, parameters=()) -> sqlite3.Cursor:
+        with self._lock:
+            return self._conn.execute(sql, parameters)
+
+    def executemany(self, sql: str, seq_of_parameters) -> sqlite3.Cursor:
+        with self._lock:
+            return self._conn.executemany(sql, seq_of_parameters)
+
+    def executescript(self, sql_script: str) -> sqlite3.Cursor:
+        with self._lock:
+            return self._conn.executescript(sql_script)
+
+    def commit(self) -> None:
+        with self._lock:
+            self._conn.commit()
+
+    def rollback(self) -> None:
+        with self._lock:
+            self._conn.rollback()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def __getattr__(self, name: str):
+        return getattr(self._conn, name)
+
+
+def _synchronize_methods(cls):
+    """Ensure every method on Database holds its RLock for full execution."""
+    for name, value in list(cls.__dict__.items()):
+        if name.startswith("__") or not callable(value):
+            continue
+
+        @functools.wraps(value)
+        def _wrapped(self, *args, __fn=value, **kwargs):
+            with self._lock:
+                return __fn(self, *args, **kwargs)
+
+        setattr(cls, name, _wrapped)
+    return cls
+
+
+@_synchronize_methods
 class Database:
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
+        self._lock = threading.RLock()
         if db_path != ":memory:":
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(db_path, check_same_thread=False)
-        self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA foreign_keys = ON;")
+        raw_conn = sqlite3.connect(db_path, check_same_thread=False)
+        raw_conn.row_factory = sqlite3.Row
+        raw_conn.execute("PRAGMA foreign_keys = ON;")
+        raw_conn.execute("PRAGMA busy_timeout = 5000;")
+        self.conn = _LockedConnection(raw_conn, self._lock)
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -77,9 +148,39 @@ class Database:
                 email TEXT NOT NULL,
                 encrypted_token TEXT,
                 token_expires_at TEXT,
+                auth_expired INTEGER NOT NULL DEFAULT 0,
                 last_synced_at TEXT,
                 created_at TEXT NOT NULL,
                 UNIQUE(household_id, email)
+            );
+
+            CREATE TABLE IF NOT EXISTS push_subscriptions (
+                id TEXT PRIMARY KEY,
+                household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+                endpoint TEXT NOT NULL,
+                p256dh TEXT NOT NULL,
+                auth TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(household_id, endpoint)
+            );
+
+            CREATE TABLE IF NOT EXISTS reminder_daily_locks (
+                household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+                local_date TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY(household_id, local_date)
+            );
+
+            CREATE TABLE IF NOT EXISTS reminder_deliveries (
+                id TEXT PRIMARY KEY,
+                household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+                local_date TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                status TEXT NOT NULL,
+                push_title TEXT,
+                push_body TEXT,
+                summary_text TEXT NOT NULL,
+                created_at TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS oauth_states (
@@ -153,6 +254,7 @@ class Database:
             """
         )
         self.conn.commit()
+        self._ensure_column("parents", "auth_expired", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("emails", "owner_parent_id", "TEXT")
         self._ensure_column("emails", "content_hash", "TEXT NOT NULL DEFAULT ''")
         self._ensure_column("emails", "topic_key", "TEXT NOT NULL DEFAULT ''")
@@ -353,7 +455,7 @@ class Database:
                 self.conn.execute(
                     """
                     UPDATE parents
-                    SET name = ?, encrypted_token = ?, token_expires_at = ?
+                    SET name = ?, encrypted_token = ?, token_expires_at = ?, auth_expired = 0
                     WHERE id = ? AND household_id = ?
                     """,
                     (name, encrypted_token, token_expires_at, parent_id, household_id),
@@ -364,8 +466,8 @@ class Database:
                 self.conn.execute(
                     """
                     INSERT INTO parents
-                        (id, household_id, name, email, encrypted_token, token_expires_at, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                        (id, household_id, name, email, encrypted_token, token_expires_at, auth_expired, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 0, ?)
                     """,
                     (
                         parent_id,
@@ -384,6 +486,7 @@ class Database:
             name=row["name"],
             email=row["email"],
             connected=bool(row["encrypted_token"]),
+            auth_expired=bool(row["auth_expired"]),
             last_synced_at=row["last_synced_at"],
         )
 
@@ -408,7 +511,142 @@ class Database:
                 name=r["name"],
                 email=r["email"],
                 connected=bool(r["encrypted_token"]),
+                auth_expired=bool(r["auth_expired"]),
                 last_synced_at=r["last_synced_at"],
+            )
+            for r in rows
+        ]
+
+    def set_parent_auth_expired(
+        self, household_id: str, parent_id: str, expired: bool
+    ) -> None:
+        self.get_parent_row(household_id, parent_id)
+        with self.conn:
+            self.conn.execute(
+                "UPDATE parents SET auth_expired = ? WHERE id = ? AND household_id = ?",
+                (int(expired), parent_id, household_id),
+            )
+
+    def list_household_ids(self) -> list[str]:
+        rows = self.conn.execute("SELECT id FROM households ORDER BY created_at ASC").fetchall()
+        return [str(r["id"]) for r in rows]
+
+    def save_push_subscription(
+        self, household_id: str, endpoint: str, p256dh: str, auth: str
+    ) -> None:
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT INTO push_subscriptions (id, household_id, endpoint, p256dh, auth, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(household_id, endpoint) DO UPDATE SET
+                    p256dh = excluded.p256dh,
+                    auth = excluded.auth
+                """,
+                (
+                    str(uuid.uuid4()),
+                    household_id,
+                    endpoint,
+                    p256dh,
+                    auth,
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+
+    def list_push_subscriptions(self, household_id: str) -> list[dict[str, str]]:
+        rows = self.conn.execute(
+            "SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE household_id = ?",
+            (household_id,),
+        ).fetchall()
+        return [
+            {"endpoint": r["endpoint"], "p256dh": r["p256dh"], "auth": r["auth"]}
+            for r in rows
+        ]
+
+    def delete_push_subscription(self, household_id: str, endpoint: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                "DELETE FROM push_subscriptions WHERE household_id = ? AND endpoint = ?",
+                (household_id, endpoint),
+            )
+
+    def claim_daily_reminder_slot(self, household_id: str, local_date: str) -> bool:
+        with self.conn:
+            cur = self.conn.execute(
+                """
+                INSERT OR IGNORE INTO reminder_daily_locks (household_id, local_date, created_at)
+                VALUES (?, ?, ?)
+                """,
+                (household_id, local_date, datetime.now(timezone.utc).isoformat()),
+            )
+        return cur.rowcount == 1
+
+    def save_reminder_delivery(
+        self,
+        household_id: str,
+        local_date: str,
+        channel: str,
+        status: str,
+        summary_text: str,
+        push_title: Optional[str] = None,
+        push_body: Optional[str] = None,
+    ) -> ReminderDeliveryRecord:
+        rec_id = str(uuid.uuid4())
+        created_at = datetime.now(timezone.utc).isoformat()
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT INTO reminder_deliveries
+                    (id, household_id, local_date, channel, status, push_title, push_body, summary_text, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rec_id,
+                    household_id,
+                    local_date,
+                    channel,
+                    status,
+                    push_title,
+                    push_body,
+                    summary_text,
+                    created_at,
+                ),
+            )
+        return ReminderDeliveryRecord(
+            id=rec_id,
+            household_id=household_id,
+            local_date=local_date,
+            channel=channel,  # type: ignore[arg-type]
+            status=status,
+            push_title=push_title,
+            push_body=push_body,
+            summary_text=summary_text,
+            created_at=created_at,
+        )
+
+    def list_reminder_deliveries(
+        self, household_id: str, limit: int = 10
+    ) -> list[ReminderDeliveryRecord]:
+        rows = self.conn.execute(
+            """
+            SELECT * FROM reminder_deliveries
+            WHERE household_id = ?
+            ORDER BY created_at DESC
+            LIMIT ?
+            """,
+            (household_id, limit),
+        ).fetchall()
+        return [
+            ReminderDeliveryRecord(
+                id=r["id"],
+                household_id=r["household_id"],
+                local_date=r["local_date"],
+                channel=r["channel"],
+                status=r["status"],
+                push_title=r["push_title"],
+                push_body=r["push_body"],
+                summary_text=r["summary_text"],
+                created_at=r["created_at"],
             )
             for r in rows
         ]

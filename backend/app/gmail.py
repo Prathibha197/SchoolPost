@@ -308,6 +308,7 @@ def sync_parent_gmail(
     try:
         token_bundle = json.loads(cipher.decrypt(enc))
     except (ValueError, json.JSONDecodeError) as exc:
+        db.set_parent_auth_expired(household_id, parent_id, True)
         raise AuthExpiredError(
             "Stored Gmail credentials could not be decrypted. Please reconnect Gmail."
         ) from exc
@@ -318,6 +319,7 @@ def sync_parent_gmail(
     now_iso = datetime.now(timezone.utc).isoformat()
 
     if not settings.senders:
+        db.set_parent_auth_expired(household_id, parent_id, False)
         db.mark_parent_synced(household_id, parent_id, now_iso)
         return SyncResult(
             synced_emails=0,
@@ -330,15 +332,24 @@ def sync_parent_gmail(
         fetched = gmail.fetch_messages(access_token, settings.senders)
     except AuthExpiredError:
         if not refresh_token:
+            db.set_parent_auth_expired(household_id, parent_id, True)
             raise
-        refreshed = gmail.refresh_access_token(refresh_token)
+        try:
+            refreshed = gmail.refresh_access_token(refresh_token)
+        except AuthExpiredError:
+            db.set_parent_auth_expired(household_id, parent_id, True)
+            raise
         token_bundle["access_token"] = refreshed["access_token"]
         db.update_parent_tokens(
             household_id,
             parent_id,
             cipher.encrypt(json.dumps(token_bundle)),
         )
-        fetched = gmail.fetch_messages(token_bundle["access_token"], settings.senders)
+        try:
+            fetched = gmail.fetch_messages(token_bundle["access_token"], settings.senders)
+        except AuthExpiredError:
+            db.set_parent_auth_expired(household_id, parent_id, True)
+            raise
 
     synced_emails = 0
     skipped_duplicates = 0
@@ -361,6 +372,7 @@ def sync_parent_gmail(
         synced_emails += 1
         items_affected += len(affected)
 
+    db.set_parent_auth_expired(household_id, parent_id, False)
     db.mark_parent_synced(household_id, parent_id, now_iso)
     return SyncResult(
         synced_emails=synced_emails,

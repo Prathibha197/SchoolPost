@@ -23,6 +23,15 @@ class Settings:
     google_client_secret: str
     google_redirect_uri: str
     frontend_url: str
+    vapid_public_key: str
+    vapid_private_key: str
+    vapid_subject: str
+    smtp_host: str
+    smtp_port: int
+    smtp_user: str
+    smtp_password: str
+    smtp_from: str
+    outbox_path: str
 
 
 def get_settings() -> Settings:
@@ -48,4 +57,15 @@ def get_settings() -> Settings:
             "GOOGLE_REDIRECT_URI", "http://localhost:8000/auth/google/callback"
         ),
         frontend_url=os.getenv("FRONTEND_URL", "http://localhost:3000"),
+        vapid_public_key=os.getenv("VAPID_PUBLIC_KEY", "").strip(),
+        vapid_private_key=os.getenv("VAPID_PRIVATE_KEY", "").strip(),
+        vapid_subject=os.getenv("VAPID_SUBJECT", "mailto:reminders@example.com").strip(),
+        smtp_host=os.getenv("SMTP_HOST", "").strip(),
+        smtp_port=int(os.getenv("SMTP_PORT", "587") or "587"),
+        smtp_user=os.getenv("SMTP_USER", "").strip(),
+        smtp_password=os.getenv("SMTP_PASSWORD", "").strip(),
+        smtp_from=os.getenv("SMTP_FROM", "").strip(),
+        outbox_path=os.getenv(
+            "SCHOOLPOST_OUTBOX_PATH", str(BASE_DIR / "data" / "reminder_outbox.jsonl")
+        ),
     )

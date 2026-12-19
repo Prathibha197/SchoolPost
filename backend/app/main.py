@@ -35,12 +35,19 @@ from .models import (
     ItemUpdateRequest,
     OAuthStartResponse,
     ParentPublic,
+    PushSubscriptionRequest,
     RawEmailInput,
+    ReminderDeliveryRecord,
     ReminderDigest,
+    ReminderSendResult,
     SchoolItem,
     SyncResult,
 )
-from .reminders import build_daily_reminder
+from .reminders import (
+    build_daily_reminder,
+    run_scheduled_reminders_tick,
+    send_household_reminder,
+)
 from .vectorstore import VectorStore
 
 
@@ -91,9 +98,21 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        from apscheduler.schedulers.background import BackgroundScheduler
+
+        scheduler = BackgroundScheduler(timezone="UTC")
+        scheduler.add_job(
+            lambda: run_scheduled_reminders_tick(database, cfg),
+            trigger="interval",
+            minutes=1,
+            id="schoolpost_daily_reminders",
+            replace_existing=True,
+        )
+        scheduler.start()
         try:
             yield
         finally:
+            scheduler.shutdown(wait=False)
             if owns_mcp:
                 mcp_mgr.close_all()
 
@@ -265,6 +284,49 @@ def create_app(
     def preview_daily_reminder(household_id: str) -> ReminderDigest:
         try:
             return build_daily_reminder(database, household_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/reminders/vapid-public-key")
+    def get_vapid_public_key() -> dict[str, object]:
+        return {
+            "public_key": cfg.vapid_public_key,
+            "configured": bool(cfg.vapid_public_key and cfg.vapid_private_key),
+        }
+
+    @app.post("/api/households/{household_id}/reminders/push-subscribe")
+    def subscribe_push(
+        household_id: str, sub: PushSubscriptionRequest
+    ) -> dict[str, bool]:
+        database.ensure_household(household_id)
+        database.save_push_subscription(
+            household_id, sub.endpoint, sub.p256dh, sub.auth
+        )
+        return {"subscribed": True}
+
+    @app.post(
+        "/api/households/{household_id}/reminders/send",
+        response_model=ReminderSendResult,
+    )
+    def send_reminder_now(household_id: str) -> ReminderSendResult:
+        try:
+            return send_household_reminder(database, cfg, household_id, is_scheduled=False)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get(
+        "/api/households/{household_id}/reminders/deliveries",
+        response_model=list[ReminderDeliveryRecord],
+    )
+    def list_reminder_deliveries(household_id: str) -> list[ReminderDeliveryRecord]:
+        database.ensure_household(household_id)
+        return database.list_reminder_deliveries(household_id)
+
+    @app.post("/api/households/{household_id}/parents/{parent_id}/simulate-expired")
+    def simulate_expired_signin(household_id: str, parent_id: str) -> dict[str, bool]:
+        try:
+            database.set_parent_auth_expired(household_id, parent_id, True)
+            return {"auth_expired": True}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

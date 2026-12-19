@@ -35,6 +35,8 @@ token*.json
 *.sqlite
 *.sqlite3
 *.sqlite3-*
+*outbox*.json
+*outbox*.jsonl
 
 # Python & Chroma local artifacts
 __pycache__/

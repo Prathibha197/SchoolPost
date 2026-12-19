@@ -8,14 +8,19 @@ import {
   fetchEmails,
   fetchItems,
   fetchParents,
+  fetchReminderDeliveries,
   fetchReminderPreview,
   fetchSettings,
   fetchSystemStatus,
+  fetchVapidPublicKey,
   patchItem,
   saveSettings,
   seedDemoHousehold,
   sendChatQuestion,
+  sendReminderNow,
+  simulateExpiredSignIn,
   startGoogleOAuth,
+  subscribePush,
   syncParentGmail,
   type SystemStatus,
 } from '../api-client'
@@ -44,6 +49,7 @@ import type {
   HouseholdSettings,
   ParentAccount,
   PriorityGroup,
+  ReminderDeliveryRecord,
   ReminderDigest,
   SchoolItem,
 } from '../types'
@@ -150,6 +156,18 @@ function itemOccursInMonth(item: SchoolItem, year: number, monthIndex: number): 
   return start <= monthEnd && end >= monthStart
 }
 
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4)
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/')
+  const rawData = window.atob(base64)
+  const buffer = new ArrayBuffer(rawData.length)
+  const outputArray = new Uint8Array(buffer)
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i)
+  }
+  return outputArray
+}
+
 type BeforeInstallPromptEvent = Event & {
   prompt: () => Promise<void>
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>
@@ -159,6 +177,7 @@ export default function SchoolPostApp() {
   const [view, setView] = useState<View>('Home')
   const [today, setToday] = useState(() => new Date(2026, 9, 12, 12))
   const [backendOnline, setBackendOnline] = useState(false)
+  const [initialLoading, setInitialLoading] = useState(true)
   const [systemStatus, setSystemStatus] = useState<SystemStatus>({
     ai_mode: 'Mock AI',
     llm_provider: 'mock',
@@ -167,10 +186,21 @@ export default function SchoolPostApp() {
   })
   const [apiError, setApiError] = useState<string | null>(null)
   const [syncing, setSyncing] = useState(false)
+  const [sendingReminder, setSendingReminder] = useState(false)
   const [asking, setAsking] = useState(false)
   const [authExpired, setAuthExpired] = useState(false)
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
   const [installedPwa, setInstalledPwa] = useState(false)
+  const [deliveries, setDeliveries] = useState<ReminderDeliveryRecord[]>([])
+  const [pushStatus, setPushStatus] = useState<{
+    supported: boolean
+    reason: string
+    subscribed: boolean
+  }>({
+    supported: false,
+    reason: 'Checking browser push support…',
+    subscribed: false,
+  })
 
   const [items, setItems] = useState<SchoolItem[]>(() =>
     buildSampleItems(new Date(2026, 9, 12, 12)),
@@ -213,6 +243,7 @@ export default function SchoolPostApp() {
       loadedParents,
       digest,
       sysStatus,
+      loadedDeliveries,
     ] = await Promise.all([
       fetchSettings(),
       fetchItems(),
@@ -220,9 +251,11 @@ export default function SchoolPostApp() {
       fetchParents(),
       fetchReminderPreview(),
       fetchSystemStatus(),
+      fetchReminderDeliveries(),
     ])
     setBackendOnline(true)
     setSystemStatus(sysStatus)
+    setDeliveries(loadedDeliveries)
 
     if (
       allowAutoSeed &&
@@ -249,6 +282,7 @@ export default function SchoolPostApp() {
     setParents(loadedParents)
     const activeParent = loadedParents.find(p => p.connected)
     setConnected(Boolean(activeParent))
+    setAuthExpired(loadedParents.some(p => p.auth_expired))
     setLastSyncedAt(activeParent?.last_synced_at ?? null)
     setReminderDigest(digest)
   }, [])
@@ -278,8 +312,48 @@ export default function SchoolPostApp() {
         setBackendOnline(false)
         setItems(buildSampleItems(now))
       })
+      .finally(() => setInitialLoading(false))
 
     if (typeof window === 'undefined') return
+    if (!window.isSecureContext) {
+      setPushStatus({
+        supported: false,
+        reason:
+          'Web Push is unavailable on plain HTTP (requires HTTPS or localhost). Email fallback will be used.',
+        subscribed: false,
+      })
+    } else if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+      setPushStatus({
+        supported: false,
+        reason: 'This browser does not support Web Push notifications.',
+        subscribed: false,
+      })
+    } else if (typeof Notification !== 'undefined' && Notification.permission === 'denied') {
+      setPushStatus({
+        supported: false,
+        reason: 'Notification permission is blocked in your browser settings.',
+        subscribed: false,
+      })
+    } else {
+      navigator.serviceWorker.ready
+        .then(reg => reg.pushManager.getSubscription())
+        .then(sub => {
+          setPushStatus({
+            supported: true,
+            reason: sub
+              ? 'Push notifications are enabled on this device.'
+              : 'Push is supported on this browser (permission required to enable).',
+            subscribed: Boolean(sub),
+          })
+        })
+        .catch(() => {
+          setPushStatus({
+            supported: true,
+            reason: 'Push is supported on this browser.',
+            subscribed: false,
+          })
+        })
+    }
     if (window.matchMedia('(display-mode: standalone)').matches) {
       setInstalledPwa(true)
     }
@@ -504,7 +578,7 @@ export default function SchoolPostApp() {
     try {
       await saveSettings(settings)
       const activeParent = parents.find(p => p.connected)
-      if (!activeParent) {
+      if (!activeParent || activeParent.auth_expired || authExpired) {
         const oauth = await startGoogleOAuth()
         if (oauth.auth_url.includes('accounts.google.com') && !oauth.auth_url.includes('client_id=')) {
           // Mock OAuth flow on local backend
@@ -933,7 +1007,7 @@ export default function SchoolPostApp() {
           {authExpired && (
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-[#f2c6d4] bg-[#ffe6ec] px-4 py-3 text-sm text-[#862f53]">
               <p className="font-extrabold">
-                Your Google sign-in expired. Reconnect Gmail to continue syncing school mail.
+                Your Google sign-in expired. Already-synced items stay visible below — reconnect Gmail to resume syncing.
               </p>
               <button
                 type="button"
@@ -942,6 +1016,15 @@ export default function SchoolPostApp() {
               >
                 Reconnect Gmail
               </button>
+            </div>
+          )}
+
+          {initialLoading && (
+            <div
+              role="status"
+              className="mb-5 rounded-[20px] border border-line bg-white px-5 py-4 text-sm font-bold text-grape-dark shadow-[0_2px_0_#eae5fa]"
+            >
+              Loading your school workspace…
             </div>
           )}
 
@@ -1822,6 +1905,115 @@ export default function SchoolPostApp() {
                           : 'Paused'}
                       </span>
                     </div>
+
+                    <div className="mt-3 rounded-xl border border-line bg-paper p-3.5 text-sm">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-extrabold">Web Push status</span>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-xs font-extrabold ${
+                            pushStatus.supported && pushStatus.subscribed
+                              ? 'bg-[#dff7ed] text-[#235944]'
+                              : pushStatus.supported
+                                ? 'bg-[#fff1c8] text-[#6d4c0b]'
+                                : 'border border-[#f2c6d4] bg-[#ffe6ec] text-[#862f53]'
+                          }`}
+                        >
+                          {pushStatus.supported
+                            ? pushStatus.subscribed
+                              ? 'Push enabled'
+                              : 'Push available'
+                            : 'Push unavailable'}
+                        </span>
+                      </div>
+                      <p className={`mt-1 text-sm ${muted}`}>{pushStatus.reason}</p>
+                      {backendOnline && (
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          {pushStatus.supported && !pushStatus.subscribed && (
+                            <button
+                              type="button"
+                              className={secondary}
+                              onClick={async () => {
+                                try {
+                                  const vapid = await fetchVapidPublicKey()
+                                  if (!vapid.configured || !vapid.public_key) {
+                                    setNotice(
+                                      'VAPID keys are not configured on the backend yet. Email fallback will be used.',
+                                    )
+                                    return
+                                  }
+                                  const perm = await Notification.requestPermission()
+                                  if (perm !== 'granted') {
+                                    setPushStatus({
+                                      supported: false,
+                                      reason:
+                                        'Notification permission was denied in your browser.',
+                                      subscribed: false,
+                                    })
+                                    return
+                                  }
+                                  const reg = await navigator.serviceWorker.ready
+                                  const sub = await reg.pushManager.subscribe({
+                                    userVisibleOnly: true,
+                                    applicationServerKey: urlBase64ToUint8Array(
+                                      vapid.public_key,
+                                    ),
+                                  })
+                                  const raw = sub.toJSON()
+                                  await subscribePush({
+                                    endpoint: sub.endpoint,
+                                    p256dh: raw.keys?.p256dh ?? '',
+                                    auth: raw.keys?.auth ?? '',
+                                  })
+                                  setPushStatus({
+                                    supported: true,
+                                    reason: 'Push notifications are enabled on this device.',
+                                    subscribed: true,
+                                  })
+                                  setNotice('Push notifications enabled for daily reminders.')
+                                } catch {
+                                  setNotice(
+                                    'Could not enable Web Push in this browser context. Using email fallback.',
+                                  )
+                                }
+                              }}
+                            >
+                              Enable push notifications
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={sendingReminder}
+                            className={secondary}
+                            onClick={async () => {
+                              setSendingReminder(true)
+                              try {
+                                const res = await sendReminderNow()
+                                await refreshFromBackend()
+                                if (!res.sent) {
+                                  setNotice(
+                                    'Skipped reminder: nothing is overdue, due soon, or needing review.',
+                                  )
+                                } else {
+                                  const first = res.deliveries[0]
+                                  setNotice(
+                                    first
+                                      ? `Reminder processed (${first.channel}): ${first.status}`
+                                      : 'Reminder processed.',
+                                  )
+                                }
+                              } catch {
+                                setNotice('Failed to send reminder.')
+                              } finally {
+                                setSendingReminder(false)
+                              }
+                            }}
+                          >
+                            {sendingReminder ? 'Sending…' : 'Send test reminder'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
                     {reminderDigest ? (
                       <>
                         <div className="mt-3 flex flex-wrap gap-2 text-xs font-extrabold">
@@ -1843,6 +2035,35 @@ export default function SchoolPostApp() {
                       <p className={`mt-2 text-sm ${muted}`}>
                         Start the FastAPI backend to preview the live SQLite daily digest.
                       </p>
+                    )}
+
+                    {deliveries.length > 0 && (
+                      <div className="mt-4 border-t border-line pt-3">
+                        <p className="text-sm font-extrabold">Recent reminder log</p>
+                        <ul className="mt-2 space-y-2 text-xs">
+                          {deliveries.slice(0, 4).map(d => (
+                            <li
+                              key={d.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-paper px-3 py-2"
+                            >
+                              <span className="font-bold">
+                                {d.local_date} · {d.channel}
+                              </span>
+                              <span
+                                className={`rounded-full px-2.5 py-0.5 font-extrabold ${
+                                  d.status === 'saved locally, not sent'
+                                    ? 'border border-[#f1df9f] bg-[#fff5d5] text-[#6d4c0b]'
+                                    : d.status === 'sent' || d.status === 'sent_via_smtp'
+                                      ? 'bg-[#dff7ed] text-[#235944]'
+                                      : 'bg-[#ffe6ec] text-[#862f53]'
+                                }`}
+                              >
+                                {d.status}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
                     )}
                   </section>
 
@@ -2052,9 +2273,11 @@ export default function SchoolPostApp() {
                       </span>
                       {syncing
                         ? 'Syncing…'
-                        : connected
-                          ? 'Sync school mail now'
-                          : 'Sign in with Google'}
+                        : authExpired
+                          ? 'Reconnect Gmail'
+                          : connected
+                            ? 'Sync school mail now'
+                            : 'Sign in with Google'}
                     </button>
                     {backendOnline && (
                       <button
@@ -2067,13 +2290,32 @@ export default function SchoolPostApp() {
                       </button>
                     )}
                     {connected && (
-                      <button
-                        type="button"
-                        className={secondary}
-                        onClick={disconnectGmail}
-                      >
-                        Disconnect
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className={secondary}
+                          onClick={disconnectGmail}
+                        >
+                          Disconnect
+                        </button>
+                        {backendOnline && (
+                          <button
+                            type="button"
+                            className={secondary}
+                            onClick={async () => {
+                              const active = parents.find(p => p.connected)
+                              if (!active) return
+                              await simulateExpiredSignIn(active.id)
+                              await refreshFromBackend()
+                              setNotice(
+                                'Simulated 401 expired Google sign-in. Synced items remain visible.',
+                              )
+                            }}
+                          >
+                            Simulate 401 expired sign-in
+                          </button>
+                        )}
+                      </>
                     )}
                     {lastSyncedAt && (
                       <span className={`inline-flex items-center gap-1.5 text-sm ${muted}`}>

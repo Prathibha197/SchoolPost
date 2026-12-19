@@ -110,6 +110,7 @@ class ParentPublic(BaseModel):
     name: str
     email: str
     connected: bool
+    auth_expired: bool = False
     last_synced_at: Optional[str] = None
 
 
@@ -184,6 +185,31 @@ class ChatResponse(BaseModel):
     embedding_warning: Optional[str] = None
     sources: list[ChatSource] = Field(default_factory=list)
     history: list[ChatHistoryNote] = Field(default_factory=list)
+
+
+class PushSubscriptionRequest(BaseModel):
+    endpoint: str
+    p256dh: str
+    auth: str
+
+
+class ReminderDeliveryRecord(BaseModel):
+    id: str
+    household_id: str
+    local_date: str
+    channel: Literal["web_push", "email_smtp", "email_outbox_local"]
+    status: str
+    push_title: Optional[str] = None
+    push_body: Optional[str] = None
+    summary_text: str
+    created_at: str
+
+
+class ReminderSendResult(BaseModel):
+    sent: bool
+    skipped_reason: Optional[str] = None
+    local_date: str
+    deliveries: list[ReminderDeliveryRecord] = Field(default_factory=list)
 
 
 

@@ -77,6 +77,7 @@ export interface ParentAccount {
   name: string
   email: string
   connected: boolean
+  auth_expired?: boolean
   last_synced_at: string | null
 }
 
@@ -100,6 +101,18 @@ export interface ReminderDigest {
   due_soon_count: number
   needs_review_count: number
   summary_text: string
+}
+
+export interface ReminderDeliveryRecord {
+  id: string
+  household_id: string
+  local_date: string
+  channel: 'web_push' | 'email_smtp' | 'email_outbox_local'
+  status: string
+  push_title?: string | null
+  push_body?: string | null
+  summary_text: string
+  created_at: string
 }
 
 export interface BackendEmail {

@@ -2,6 +2,7 @@ import type {
   BackendEmail,
   HouseholdSettings,
   ParentAccount,
+  ReminderDeliveryRecord,
   ReminderDigest,
   SchoolItem,
 } from './types'
@@ -148,6 +149,52 @@ export function fetchReminderPreview(
   householdId = DEFAULT_HOUSEHOLD_ID,
 ): Promise<ReminderDigest> {
   return request(`/api/households/${householdId}/reminders/preview`)
+}
+
+export function fetchVapidPublicKey(): Promise<{
+  public_key: string
+  configured: boolean
+}> {
+  return request('/api/reminders/vapid-public-key')
+}
+
+export function subscribePush(
+  sub: { endpoint: string; p256dh: string; auth: string },
+  householdId = DEFAULT_HOUSEHOLD_ID,
+): Promise<{ subscribed: boolean }> {
+  return request(`/api/households/${householdId}/reminders/push-subscribe`, {
+    method: 'POST',
+    body: JSON.stringify(sub),
+  })
+}
+
+export function sendReminderNow(
+  householdId = DEFAULT_HOUSEHOLD_ID,
+): Promise<{
+  sent: boolean
+  skipped_reason?: string | null
+  local_date: string
+  deliveries: ReminderDeliveryRecord[]
+}> {
+  return request(`/api/households/${householdId}/reminders/send`, {
+    method: 'POST',
+  })
+}
+
+export function fetchReminderDeliveries(
+  householdId = DEFAULT_HOUSEHOLD_ID,
+): Promise<ReminderDeliveryRecord[]> {
+  return request(`/api/households/${householdId}/reminders/deliveries`)
+}
+
+export function simulateExpiredSignIn(
+  parentId: string,
+  householdId = DEFAULT_HOUSEHOLD_ID,
+): Promise<{ auth_expired: boolean }> {
+  return request(
+    `/api/households/${householdId}/parents/${parentId}/simulate-expired`,
+    { method: 'POST' },
+  )
 }
 
 export function seedDemoHousehold(
