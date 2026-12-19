@@ -6,13 +6,20 @@
   "scripts": {
     "dev": "NODE_OPTIONS=\"${NODE_OPTIONS:-} --no-deprecation\" next dev --port ${PORT:-3000} --hostname ${FIGMA_DEV_SERVER_HOST:-0.0.0.0}",
     "build": "NODE_OPTIONS=\"${NODE_OPTIONS:-} --no-deprecation\" payload build",
+    "build:web": "next build",
     "start": "NODE_OPTIONS=\"${NODE_OPTIONS:-} --no-deprecation\" next start",
+    "cap:sync": "npx cap sync android",
+    "cap:android": "npx cap sync android",
     "format": "oxfmt",
     "generate:importmap": "NODE_OPTIONS=\"${NODE_OPTIONS:-} --no-deprecation\" payload generate:importmap",
     "generate:types": "NODE_OPTIONS=\"${NODE_OPTIONS:-} --no-deprecation\" payload generate:types",
     "payload": "NODE_OPTIONS=\"${NODE_OPTIONS:-} --no-deprecation\" payload"
   },
   "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/core": "^9.2.0",
+    "@capacitor/status-bar": "^9.0.2",
     "@payloadcms/figma": "1.0.0-beta.6",
     "@payloadcms/next": "4.0.0-beta.12",
     "@payloadcms/plugin-cloud-storage": "4.0.0-beta.12",
@@ -29,6 +36,7 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.2.0",
     "@tailwindcss/postcss": "^4.0.0",
     "@types/node": "24.12.3",
     "@types/react": "19.3.0",

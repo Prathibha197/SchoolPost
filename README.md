@@ -64,6 +64,22 @@ School Post includes a Web App Manifest (`/manifest.webmanifest`), app icons (`/
   * **Android Chrome:** Tap **Install School Post app** in **Settings** (or browser menu → **Install app**).
   * **iPhone Safari:** Tap **Share** → **Add to Home Screen**.
 
+### 4. Android App (Capacitor Debug APK) & Cloud Deployment
+
+School Post includes a Capacitor Android wrapper (`android/`, package `app.schoolpost.mobile`) configured via a single build-time variable (`CAPACITOR_SERVER_URL`). See [`DEPLOY.md`](DEPLOY.md) for click-by-click Render + Vercel setup, Cloudflare Quick Tunnel backup, and troubleshooting.
+
+```powershell
+# PowerShell (set CAPACITOR_SERVER_URL to your deployed HTTPS frontend URL)
+$env:CAPACITOR_SERVER_URL = "https://<your-vercel-app>.vercel.app"
+npx cap sync android
+Push-Location android
+.\gradlew.bat assembleDebug
+Pop-Location
+# Output: android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+> **Reminders on free hosting:** Scheduled daily reminders (`APScheduler`) require an always-on server and **do not fire automatically on the Render free tier while it sleeps**. Use **Settings -> Send test reminder** when active, or host on an always-on plan/machine for unattended daily notifications.
+
 ## Running Tests
 
 From the repository root:

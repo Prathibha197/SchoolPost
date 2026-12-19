@@ -220,17 +220,90 @@ def seed_demo_household(
             )
         )
 
+    fallback_llm = None
     ingested = 0
     for raw in build_demo_raw_emails(tz_name=settings.school_timezone):
         was_present = db.email_exists(household_id, raw.message_id)
-        affected = ingest_email(
-            db=db,
-            llm=llm,
-            household_id=household_id,
-            raw_email=raw,
-            owner_parent_id=owner_parent_id,
-            vector_store=vector_store,
-        )
+        try:
+            affected = ingest_email(
+                db=db,
+                llm=llm,
+                household_id=household_id,
+                raw_email=raw,
+                owner_parent_id=owner_parent_id,
+                vector_store=vector_store,
+            )
+        except Exception:
+            if fallback_llm is None:
+                from .llm import MockLLMProvider
+
+                fallback_llm = MockLLMProvider()
+            affected = ingest_email(
+                db=db,
+                llm=fallback_llm,
+                household_id=household_id,
+                raw_email=raw,
+                owner_parent_id=owner_parent_id,
+                vector_store=vector_store,
+            )
         if not was_present or affected:
             ingested += 1
     return ingested
+
+
+def rebuild_vector_index_if_empty(
+    db: Database,
+    llm: LLMProvider,
+    vector_store: "VectorStore",
+    household_id: str = "household-demo",
+) -> int:
+    """Rebuild vector index from SQLite emails when disk/index was reset without emails."""
+    if vector_store.count(household_id) > 0:
+        return 0
+    emails = db.list_emails(household_id, limit=500)
+    if not emails:
+        return 0
+    from .llm import embed_texts_with_fallback
+    from .rag import chunk_text, compute_content_hash, normalize_topic_key
+
+    reindexed = 0
+    for em in emails:
+        if not em.clean_text:
+            continue
+        chunks = chunk_text(em.clean_text, target_tokens=500, overlap_tokens=80)
+        if not chunks:
+            continue
+        embeddings, _warn = embed_texts_with_fallback(llm, chunks)
+        content_hash = em.content_hash or compute_content_hash(
+            em.subject, em.clean_text, em.email_sent_date
+        )
+        topic_key = em.topic_key or normalize_topic_key(em.subject)
+        vector_store.upsert_email_chunks(
+            household_id=household_id,
+            owner_parent_id=None,
+            source_message_id=em.source_message_id,
+            sender=em.sender,
+            subject=em.subject,
+            email_sent_date=em.email_sent_date,
+            content_hash=content_hash,
+            topic_key=topic_key,
+            chunks=chunks,
+            embeddings=embeddings,
+        )
+        reindexed += 1
+    return reindexed
+
+
+def ensure_demo_seeded_and_indexed(
+    db: Database,
+    llm: LLMProvider,
+    vector_store: "VectorStore",
+    household_id: str = "household-demo",
+) -> dict[str, int]:
+    """Ensure demo household is seeded and its vector index is populated (idempotent)."""
+    db.ensure_household(household_id)
+    ingested = 0
+    if not db.list_emails(household_id, limit=1):
+        ingested = seed_demo_household(db, llm, household_id, vector_store=vector_store)
+    reindexed = rebuild_vector_index_if_empty(db, llm, vector_store, household_id)
+    return {"ingested_emails": ingested, "reindexed_emails": reindexed}

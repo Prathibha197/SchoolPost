@@ -32,6 +32,9 @@ class Settings:
     smtp_password: str
     smtp_from: str
     outbox_path: str
+    public_demo_mode: bool = False
+    chat_rate_limit_per_hour: int = 20
+    cors_origins: tuple[str, ...] = ()
 
 
 def get_settings() -> Settings:
@@ -41,6 +44,19 @@ def get_settings() -> Settings:
         llm_provider = configured_provider
     else:
         llm_provider = "gemini" if gemini_key else "mock"
+
+    public_demo_raw = os.getenv("SCHOOLPOST_PUBLIC_DEMO_MODE", "").strip().lower()
+    public_demo_mode = public_demo_raw in ("1", "true", "yes", "on")
+    rate_limit_raw = os.getenv("SCHOOLPOST_CHAT_RATE_LIMIT_PER_HOUR", "20").strip()
+    try:
+        chat_rate_limit_per_hour = max(1, int(rate_limit_raw or "20"))
+    except ValueError:
+        chat_rate_limit_per_hour = 20
+    extra_cors = tuple(
+        origin.strip().rstrip("/")
+        for origin in os.getenv("CORS_ORIGINS", "").split(",")
+        if origin.strip()
+    )
 
     return Settings(
         db_path=os.getenv("SCHOOLPOST_DB_PATH", str(BASE_DIR / "data" / "schoolpost.db")),
@@ -68,4 +84,7 @@ def get_settings() -> Settings:
         outbox_path=os.getenv(
             "SCHOOLPOST_OUTBOX_PATH", str(BASE_DIR / "data" / "reminder_outbox.jsonl")
         ),
+        public_demo_mode=public_demo_mode,
+        chat_rate_limit_per_hour=chat_rate_limit_per_hour,
+        cors_origins=extra_cors,
     )

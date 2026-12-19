@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>School Post</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        background: #f8f7ff;
+        color: #24214a;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+      .card {
+        max-width: 420px;
+        background: #ffffff;
+        border: 1px solid #e0daf3;
+        border-radius: 22px;
+        padding: 24px;
+        box-shadow: 0 3px 0 #eae5fa;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 24px;
+        color: #4f36bf;
+      }
+      p {
+        margin: 8px 0 0;
+        line-height: 1.5;
+        font-size: 15px;
+        color: #555375;
+      }
+      code {
+        background: #eee9ff;
+        padding: 2px 6px;
+        border-radius: 6px;
+        color: #38249a;
+        font-size: 13px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <h1>School Post</h1>
+      <p>
+        This Android shell is built to load your hosted School Post HTTPS web app.
+      </p>
+      <p>
+        Rebuild with <code>CAPACITOR_SERVER_URL=https://your-app.vercel.app</code> set, then run
+        <code>npx cap sync android</code> and Gradle <code>assembleDebug</code>.
+      </p>
+    </main>
+  </body>
+</html>

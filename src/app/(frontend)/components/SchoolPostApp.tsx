@@ -6,6 +6,7 @@ import {
   completeMockGoogleOAuth,
   disconnectParentGmail,
   fetchEmails,
+  fetchHealth,
   fetchItems,
   fetchParents,
   fetchReminderDeliveries,
@@ -178,6 +179,8 @@ export default function SchoolPostApp() {
   const [today, setToday] = useState(() => new Date(2026, 9, 12, 12))
   const [backendOnline, setBackendOnline] = useState(false)
   const [initialLoading, setInitialLoading] = useState(true)
+  const [wakingBackend, setWakingBackend] = useState(false)
+  const [wakeSeconds, setWakeSeconds] = useState(0)
   const [systemStatus, setSystemStatus] = useState<SystemStatus>({
     ai_mode: 'Mock AI',
     llm_provider: 'mock',
@@ -201,6 +204,10 @@ export default function SchoolPostApp() {
     reason: 'Checking browser push support…',
     subscribed: false,
   })
+  const viewHistoryRef = useRef<View[]>(['Home'])
+  const isPublicDemo = Boolean(
+    systemStatus.public_demo_mode || process.env.NEXT_PUBLIC_PUBLIC_DEMO_MODE === 'true',
+  )
 
   const [items, setItems] = useState<SchoolItem[]>(() =>
     buildSampleItems(new Date(2026, 9, 12, 12)),
@@ -305,14 +312,64 @@ export default function SchoolPostApp() {
       }
     }
 
-    refreshFromBackend(true)
-      .then(() => setApiError(null))
-      .catch(() => {
-        // Backend offline: stay gracefully in local sample-data preview mode
+    let cancelled = false
+    const wakeStartedAt = Date.now()
+    const wakeTimer = setTimeout(() => {
+      if (!cancelled) setWakingBackend(true)
+    }, 450)
+    const tickInterval = setInterval(() => {
+      if (!cancelled) {
+        setWakeSeconds(Math.max(1, Math.floor((Date.now() - wakeStartedAt) / 1000)))
+      }
+    }, 1000)
+
+    const bootWithWakeup = async () => {
+      const deadline = Date.now() + 65000
+      const isRemoteOrigin =
+        typeof window !== 'undefined' &&
+        !['localhost', '127.0.0.1'].includes(window.location.hostname)
+
+      while (!cancelled) {
+        const attemptStart = Date.now()
+        try {
+          await fetchHealth(8000)
+          clearTimeout(wakeTimer)
+          clearInterval(tickInterval)
+          if (cancelled) return
+          setWakingBackend(false)
+          await refreshFromBackend(true)
+          if (!cancelled) setApiError(null)
+          return
+        } catch (err) {
+          const isColdStatus =
+            err instanceof ApiError && [502, 503, 504].includes(err.status)
+          const tookLong = Date.now() - attemptStart >= 450
+          const isAbort = err instanceof Error && err.name === 'AbortError'
+          const shouldRetry =
+            Date.now() < deadline && (isColdStatus || isAbort || isRemoteOrigin || tookLong)
+          if (!shouldRetry) {
+            break
+          }
+          if (!cancelled) {
+            setWakingBackend(true)
+            setWakeSeconds(Math.max(1, Math.floor((Date.now() - wakeStartedAt) / 1000)))
+          }
+          await new Promise(resolve => setTimeout(resolve, 3000))
+        }
+      }
+
+      clearTimeout(wakeTimer)
+      clearInterval(tickInterval)
+      if (!cancelled) {
+        setWakingBackend(false)
         setBackendOnline(false)
         setItems(buildSampleItems(now))
-      })
-      .finally(() => setInitialLoading(false))
+      }
+    }
+
+    bootWithWakeup().finally(() => {
+      if (!cancelled) setInitialLoading(false)
+    })
 
     if (typeof window === 'undefined') return
     if (!window.isSecureContext) {
@@ -367,9 +424,49 @@ export default function SchoolPostApp() {
     }
     window.addEventListener('beforeinstallprompt', handleInstallPrompt)
     window.addEventListener('appinstalled', handleAppInstalled)
+
+    const capApp = (
+      window as unknown as {
+        Capacitor?: {
+          isNativePlatform?: () => boolean
+          Plugins?: {
+            App?: {
+              addListener?: (
+                ev: 'backButton',
+                cb: () => void,
+              ) => Promise<{ remove: () => Promise<void> }>
+              exitApp?: () => Promise<void>
+            }
+          }
+        }
+      }
+    ).Capacitor
+    let backListenerPromise: Promise<{ remove: () => Promise<void> }> | undefined
+    if (capApp?.isNativePlatform?.() && capApp.Plugins?.App?.addListener) {
+      backListenerPromise = capApp.Plugins.App.addListener('backButton', () => {
+        if (dialog.current?.open) {
+          dialog.current.close()
+          return
+        }
+        if (viewHistoryRef.current.length > 1) {
+          viewHistoryRef.current.pop()
+          const previous = viewHistoryRef.current[viewHistoryRef.current.length - 1] ?? 'Home'
+          setView(previous)
+          setNotice('')
+          setConfirmDisconnect(false)
+          return
+        }
+        capApp.Plugins?.App?.exitApp?.()
+      })
+    }
+
     return () => {
+      cancelled = true
+      clearTimeout(wakeTimer)
+      clearInterval(tickInterval)
       window.removeEventListener('beforeinstallprompt', handleInstallPrompt)
       window.removeEventListener('appinstalled', handleAppInstalled)
+      backListenerPromise?.then(h => h.remove()).catch(() => {})
     }
   }, [refreshFromBackend])
 
@@ -437,6 +534,11 @@ export default function SchoolPostApp() {
     setNotice('')
     setConfirmDisconnect(false)
     if (view !== next) {
+      if (next === 'Home') {
+        viewHistoryRef.current = ['Home']
+      } else if (viewHistoryRef.current[viewHistoryRef.current.length - 1] !== next) {
+        viewHistoryRef.current = [...viewHistoryRef.current.slice(-8), next]
+      }
       requestAnimationFrame(() => {
         header.current?.focus({ preventScroll: true })
         window.scrollTo(0, 0)
@@ -677,9 +779,11 @@ export default function SchoolPostApp() {
         return
       } catch (err) {
         const msg =
-          err instanceof ApiError && err.status === 503
-            ? `SchoolPost MCP chat server is unavailable right now (${err.message}). Please try again in a moment.`
-            : 'Could not reach the SchoolPost chat service. Check that the backend server is running and try again.'
+          err instanceof ApiError && err.status === 429
+            ? err.message
+            : err instanceof ApiError && err.status === 503
+              ? `SchoolPost MCP chat server is unavailable right now (${err.message}). Please try again in a moment.`
+              : 'Could not reach the SchoolPost chat service. Check that the backend server is running and try again.'
         setConversation(c => [
           ...c,
           {
@@ -950,14 +1054,16 @@ export default function SchoolPostApp() {
           <div className="rounded-2xl border border-[#f1df9f] bg-[#fff5d5] p-3.5">
             <div className="flex items-center gap-2 text-sm font-extrabold text-[#6d4c0b]">
               <Icon name="shield" size={17} />
-              {connected ? 'Gmail connected' : 'Demo data'}
+              {isPublicDemo ? 'Demo build' : connected ? 'Gmail connected' : 'Demo data'}
             </div>
             <p className={`mt-1 text-sm leading-5 ${muted}`}>
-              {connected
-                ? 'Synced with read-only Gmail access.'
-                : backendOnline
-                  ? 'Using 16 made-up school emails. No Google account required.'
-                  : 'Offline preview with sample school emails.'}
+              {isPublicDemo
+                ? 'Public demo build using 16 sample emails. Real Gmail login is disabled.'
+                : connected
+                  ? 'Synced with read-only Gmail access.'
+                  : backendOnline
+                    ? 'Using 16 made-up school emails. No Google account required.'
+                    : 'Offline preview with sample school emails.'}
             </p>
           </div>
           <div className="mt-4 flex items-center gap-2.5 border-t border-line px-1 pt-4">
@@ -986,9 +1092,9 @@ export default function SchoolPostApp() {
                 </span>
                 <span className="truncate">{settings.school_name}</span>
               </p>
-              {!connected && (
+              {(isPublicDemo || !connected) && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-[#f1df9f] bg-[#fff5d5] px-2.5 py-0.5 text-xs font-extrabold text-[#6d4c0b]">
-                  Demo data
+                  {isPublicDemo ? 'Demo build' : 'Demo data'}
                 </span>
               )}
             </div>
@@ -997,13 +1103,45 @@ export default function SchoolPostApp() {
               className={`${secondary} inline-flex shrink-0 items-center gap-2 px-3 whitespace-nowrap sm:px-4`}
               onClick={() => go('Connect Gmail')}
             >
-              <Icon name={connected ? 'check' : 'mail'} size={17} />
-              {connected ? 'Gmail connected' : 'Connect Gmail'}
+              <Icon name={isPublicDemo ? 'shield' : connected ? 'check' : 'mail'} size={17} />
+              {isPublicDemo ? 'Demo build' : connected ? 'Gmail connected' : 'Connect Gmail'}
             </button>
           </div>
         </header>
 
-        <main className="mx-auto max-w-[1440px] px-4 pt-6 pb-10 sm:px-7 lg:px-9 lg:pt-8">
+        <main className="mx-auto max-w-[1440px] px-4 pt-6 pb-[max(2.5rem,calc(env(safe-area-inset-bottom,0px)+1.5rem))] sm:px-7 lg:px-9 lg:pt-8">
+          {wakingBackend && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-[22px] border border-[#dad1fa] bg-white px-5 py-4 shadow-[0_3px_0_#eae5fa]"
+            >
+              <div className="flex items-center gap-3">
+                <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-lavender text-grape-dark">
+                  <Icon name="sparkle" size={20} />
+                </span>
+                <div>
+                  <p className="font-display text-lg font-bold text-grape-dark">
+                    Waking up the server, this can take up to a minute
+                  </p>
+                  <p className={`text-sm ${muted}`}>
+                    Free-tier hosting spins down after idle time — retrying automatically ({wakeSeconds}s).
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setWakingBackend(false)
+                  setInitialLoading(false)
+                }}
+                className={secondary}
+              >
+                Use offline preview
+              </button>
+            </div>
+          )}
+
           {authExpired && (
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-[#f2c6d4] bg-[#ffe6ec] px-4 py-3 text-sm text-[#862f53]">
               <p className="font-extrabold">
@@ -1019,7 +1157,7 @@ export default function SchoolPostApp() {
             </div>
           )}
 
-          {initialLoading && (
+          {initialLoading && !wakingBackend && (
             <div
               role="status"
               className="mb-5 rounded-[20px] border border-line bg-white px-5 py-4 text-sm font-bold text-grape-dark shadow-[0_2px_0_#eae5fa]"
@@ -1905,6 +2043,9 @@ export default function SchoolPostApp() {
                           : 'Paused'}
                       </span>
                     </div>
+                    <p className={`mt-1 text-xs leading-5 ${muted}`}>
+                      Scheduled daily reminders need an always-on server and do not fire on the Render free tier while it sleeps.
+                    </p>
 
                     <div className="mt-3 rounded-xl border border-line bg-paper p-3.5 text-sm">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2205,8 +2346,16 @@ export default function SchoolPostApp() {
                     </span>
                   </div>
                   <h2 className="mt-3 font-display text-2xl font-bold">
-                    Choose your school senders
+                    {isPublicDemo ? 'Demo build · School senders' : 'Choose your school senders'}
                   </h2>
+                  {isPublicDemo && (
+                    <div className="mt-3 rounded-xl border border-[#f1df9f] bg-[#fff5d5] p-3.5 text-sm text-[#6d4c0b]">
+                      <p className="font-extrabold">Demo build (public deployment)</p>
+                      <p className="mt-1 leading-5">
+                        Real Google sign-in and personal email storage are disabled here so no real accounts or messages are saved. Explore the 16 sample emails in demo mode or run the app locally to connect Gmail.
+                      </p>
+                    </div>
+                  )}
                   <p className={`mt-1 text-sm leading-6 ${muted}`}>
                     SchoolPost only fetches mail from the school addresses or domains you list below, and never sends, edits, or deletes email.
                   </p>
@@ -2225,6 +2374,7 @@ export default function SchoolPostApp() {
                           <span className="min-w-0 flex-1 break-all font-semibold">{s}</span>
                           <button
                             type="button"
+                            disabled={isPublicDemo}
                             aria-label={`Remove ${s}`}
                             onClick={() =>
                               persistSettings({
@@ -2232,7 +2382,7 @@ export default function SchoolPostApp() {
                                 senders: settings.senders.filter(x => x !== s),
                               })
                             }
-                            className="grid size-11 shrink-0 place-items-center rounded-xl text-grape-dark hover:bg-lavender"
+                            className="grid size-11 shrink-0 place-items-center rounded-xl text-grape-dark hover:bg-lavender disabled:opacity-40"
                           >
                             <Icon name="close" size={17} />
                           </button>
@@ -2247,13 +2397,14 @@ export default function SchoolPostApp() {
                     <label className="grid min-w-[160px] flex-1 gap-2 text-sm font-bold">
                       Email or domain
                       <input
+                        disabled={isPublicDemo}
                         value={draftSender}
                         onChange={e => setDraftSender(e.target.value)}
                         placeholder="office@school.example"
-                        className="min-h-11 w-full rounded-xl border border-line px-3 text-sm font-normal"
+                        className="min-h-11 w-full rounded-xl border border-line px-3 text-sm font-normal disabled:bg-paper disabled:text-quiet"
                       />
                     </label>
-                    <button className={secondary} type="submit">
+                    <button disabled={isPublicDemo} className={secondary} type="submit">
                       Add sender
                     </button>
                   </form>
@@ -2262,7 +2413,7 @@ export default function SchoolPostApp() {
                     <button
                       type="button"
                       className={`${primary} inline-flex items-center gap-2 disabled:bg-lavender disabled:text-quiet`}
-                      disabled={!settings.senders.length || syncing}
+                      disabled={isPublicDemo || !settings.senders.length || syncing}
                       onClick={connectOrSyncGmail}
                     >
                       <span
@@ -2271,13 +2422,15 @@ export default function SchoolPostApp() {
                       >
                         G
                       </span>
-                      {syncing
-                        ? 'Syncing…'
-                        : authExpired
-                          ? 'Reconnect Gmail'
-                          : connected
-                            ? 'Sync school mail now'
-                            : 'Sign in with Google'}
+                      {isPublicDemo
+                        ? 'Demo build (Gmail disabled)'
+                        : syncing
+                          ? 'Syncing…'
+                          : authExpired
+                            ? 'Reconnect Gmail'
+                            : connected
+                              ? 'Sync school mail now'
+                              : 'Sign in with Google'}
                     </button>
                     {backendOnline && (
                       <button

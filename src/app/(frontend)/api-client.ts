@@ -40,8 +40,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T
 }
 
-export function fetchHealth(): Promise<{ status: string }> {
-  return request('/health')
+export interface HealthStatus {
+  status: string
+  public_demo_mode?: boolean
+  seeded_emails?: number
+  vector_count?: number
+  startup_ms?: number
+}
+
+export async function fetchHealth(timeoutMs = 8000): Promise<HealthStatus> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    return await request<HealthStatus>('/health', { signal: controller.signal })
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export interface SystemStatus {
@@ -49,6 +63,8 @@ export interface SystemStatus {
   llm_provider: string
   embedding_mode?: string
   vector_backend: string
+  public_demo_mode?: boolean
+  chat_rate_limit_per_hour?: number
 }
 
 export function fetchSystemStatus(): Promise<SystemStatus> {

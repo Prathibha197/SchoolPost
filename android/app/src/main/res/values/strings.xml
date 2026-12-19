@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">School Post</string>
+    <string name="title_activity_main">School Post</string>
+    <string name="package_name">app.schoolpost.mobile</string>
+    <string name="custom_url_scheme">app.schoolpost.mobile</string>
+</resources>
