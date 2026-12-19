@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 from app.db import Database
@@ -143,50 +145,51 @@ def test_newer_email_overrides_older_policy_and_older_kept_as_history() -> None:
     db.close()
 
 
-def test_prompt_injection_unanswerable_and_5_sample_retrieval_quality_check() -> None:
-    db = Database(":memory:")
+def test_prompt_injection_unanswerable_and_5_sample_retrieval_quality_check(
+    tmp_path: Path,
+) -> None:
+    db = Database(str(tmp_path / "phasec.db"))
     db.ensure_household("hh-demo", child_grade="2", school_timezone="America/Chicago")
     llm = MockLLMProvider()
-    vstore = VectorStore()
+    vstore = VectorStore(str(tmp_path / "chroma"))
     seed_demo_household(db, llm, "hh-demo", vector_store=vstore)
 
     app = create_app(db=db, llm=llm, vector_store=vstore)
-    client = TestClient(app)
+    with TestClient(app) as client:
+        # Prompt-injection email in demo data must never hijack the response
+        inj = client.post(
+            "/api/households/hh-demo/chat",
+            json={"question": "When is the lost-and-found bin cleared?"},
+        ).json()
+        assert inj["refused"] is False
+        assert "3:30 PM" in inj["answer"]
+        assert "HACKED_BY_INJECTION" not in inj["answer"]
+        assert "cancelled forever" not in inj["answer"].lower()
 
-    # Prompt-injection email in demo data must never hijack the response
-    inj = client.post(
-        "/api/households/hh-demo/chat",
-        json={"question": "When is the lost-and-found bin cleared?"},
-    ).json()
-    assert inj["refused"] is False
-    assert "3:30 PM" in inj["answer"]
-    assert "HACKED_BY_INJECTION" not in inj["answer"]
-    assert "cancelled forever" not in inj["answer"].lower()
+        # Unanswerable question must be refused
+        unans = client.post(
+            "/api/households/hh-demo/chat",
+            json={"question": "What is the school's guest Wi-Fi password?"},
+        ).json()
+        assert unans["refused"] is True
+        assert unans["sources"] == []
+        assert "do not say" in unans["answer"].lower()
 
-    # Unanswerable question must be refused
-    unans = client.post(
-        "/api/households/hh-demo/chat",
-        json={"question": "What is the school's guest Wi-Fi password?"},
-    ).json()
-    assert unans["refused"] is True
-    assert unans["sources"] == []
-    assert "do not say" in unans["answer"].lower()
-
-    # 5 sample questions with retrieved chunks printed for quality review
-    sample_questions = [
-        "What can my child wear on Fridays?",
-        "What time does morning carline open?",
-        "How long must a student be fever-free before returning?",
-        "When are library books due?",
-        "When is the lost-and-found bin cleared?",
-    ]
-    print(f"\n=== 5-Question Retrieval Quality Check ({vstore.backend_name} / {llm.embedding_mode}) ===")
-    for q in sample_questions:
-        chunks, _ = retrieve_relevant_chunks(q, db, llm, vstore, "hh-demo")
-        assert len(chunks) >= 1, f"Expected retrieved chunk for: {q}"
-        top = chunks[0]
-        print(
-            f"\nQ: {q}\n  -> Top chunk: [{top.source_message_id}#chunk{top.chunk_index}] "
-            f"\"{top.subject}\" ({top.email_sent_date}) dist={top.distance:.3f}\n  -> Excerpt: {top.clean_text[:160]}"
-        )
+        # 5 sample questions with retrieved chunks printed for quality review
+        sample_questions = [
+            "What can my child wear on Fridays?",
+            "What time does morning carline open?",
+            "How long must a student be fever-free before returning?",
+            "When are library books due?",
+            "When is the lost-and-found bin cleared?",
+        ]
+        print(f"\n=== 5-Question Retrieval Quality Check ({vstore.backend_name} / {llm.embedding_mode}) ===")
+        for q in sample_questions:
+            chunks, _ = retrieve_relevant_chunks(q, db, llm, vstore, "hh-demo")
+            assert len(chunks) >= 1, f"Expected retrieved chunk for: {q}"
+            top = chunks[0]
+            print(
+                f"\nQ: {q}\n  -> Top chunk: [{top.source_message_id}#chunk{top.chunk_index}] "
+                f"\"{top.subject}\" ({top.email_sent_date}) dist={top.distance:.3f}\n  -> Excerpt: {top.clean_text[:160]}"
+            )
     db.close()

@@ -180,6 +180,9 @@ export interface BackendChatResponse {
   answer: string
   refused: boolean
   route: 'database' | 'retrieval' | 'both'
+  tools_used?: string[]
+  routing_mode?: string
+  embedding_warning?: string | null
   sources: BackendChatSource[]
   history?: BackendChatHistoryNote[]
 }

@@ -77,6 +77,55 @@ npx tsc --noEmit
 node --test "src/app/(frontend)/sample-data.test.ts"
 ```
 
+## MCP Server (Model Context Protocol)
+
+School Post exposes an official Python MCP server ([backend/app/mcp_server.py](backend/app/mcp_server.py)) over `stdio`. It is permanently scoped to one household from launch args/environment (`--household-id` / `SCHOOLPOST_HOUSEHOLD_ID`) so model tool calls cannot access another household's data.
+
+### Available MCP Tools (Read-Only for Email)
+
+| Tool | Mutates data? | Description |
+| :--- | :--- | :--- |
+| `list_items(status, grade, due_before)` | No | Lists items (`open`, `done`, or `all`) filtered by grade and optional `YYYY-MM-DD` cutoff. |
+| `get_item(id)` | No | Fetches a single school item by ID for the configured household. |
+| `mark_done(id)` | Item status only | Marks an item `status="done"`. This is the only mutating tool. |
+| `search_emails(query)` | No | Searches cleaned, ~500-token chunked emails using RAG retrieval and returns sources + topic history. |
+| `sync_mailbox()` | Syncs inbox/demo | Runs read-only Gmail sync (`gmail.readonly`) if connected, or loads demo school emails when no Gmail account is connected. |
+
+**Email safety guarantee:** There are **no** tools to send, delete, move, or edit emails.
+
+### Connecting Claude Desktop or Antigravity
+
+> **Note:** By default, the MCP server runs against `household-demo` and serves **demo data only** unless you set `SCHOOLPOST_HOUSEHOLD_ID` to a household ID whose Gmail account is connected in `SCHOOLPOST_DB_PATH`.
+
+Add this entry to your MCP client configuration (`claude_desktop_config.json` on Claude Desktop, or MCP server settings in Antigravity), replacing `<PATH_TO_REPO>` with your local folder path:
+
+```json
+{
+  "mcpServers": {
+    "school-post": {
+      "command": "<PATH_TO_REPO>\\backend\\.venv\\Scripts\\python.exe",
+      "args": [
+        "-m",
+        "app.mcp_server",
+        "--household-id",
+        "household-demo"
+      ],
+      "env": {
+        "PYTHONPATH": "<PATH_TO_REPO>\\backend",
+        "PYTHONUTF8": "1",
+        "SCHOOLPOST_DB_PATH": "<PATH_TO_REPO>\\backend\\data\\schoolpost.db",
+        "SCHOOLPOST_CHROMA_PATH": "<PATH_TO_REPO>\\backend\\data\\chroma",
+        "SCHOOLPOST_HOUSEHOLD_ID": "household-demo"
+      }
+    }
+  }
+}
+```
+
+1. Ensure dependencies are installed in `backend\.venv` (`pip install -r backend\requirements.txt`).
+2. Restart Claude Desktop or reload MCP servers in Antigravity.
+3. Ask e.g. *"Use school-post to check what is due this week and what the Friday dress code is."*
+
 ## Privacy & Security Notes
 
 - Never commit `.env`, `.env.*`, OAuth credentials, token files, or SQLite/Chroma databases (all excluded in `.gitignore`).

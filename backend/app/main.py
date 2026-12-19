@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import secrets
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,6 +24,8 @@ from .gmail import (
     sync_parent_gmail,
 )
 from .llm import GeminiLLMProvider, LLMProvider, MockLLMProvider
+from .mcp_agent import run_mcp_chat
+from .mcp_client import MCPClientManager, MCPUnavailableError
 from .models import (
     ChatRequest,
     ChatResponse,
@@ -37,7 +40,6 @@ from .models import (
     SchoolItem,
     SyncResult,
 )
-from .qa import answer_question
 from .reminders import build_daily_reminder
 from .vectorstore import VectorStore
 
@@ -70,6 +72,7 @@ def create_app(
     gmail: GmailProvider | None = None,
     cipher: TokenCipher | None = None,
     vector_store: VectorStore | None = None,
+    mcp_manager: MCPClientManager | None = None,
 ) -> FastAPI:
     cfg = get_settings()
     database = db or Database(cfg.db_path)
@@ -80,8 +83,21 @@ def create_app(
     vstore = vector_store or VectorStore(
         ":memory:" if cfg.db_path == ":memory:" else cfg.chroma_path
     )
+    owns_mcp = mcp_manager is None
+    mcp_mgr = mcp_manager or MCPClientManager(
+        db_path=database.db_path,
+        chroma_path=":memory:" if database.db_path == ":memory:" else cfg.chroma_path,
+    )
 
-    app = FastAPI(title="School Post API", version="0.6.0")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            if owns_mcp:
+                mcp_mgr.close_all()
+
+    app = FastAPI(title="School Post API", version="0.7.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[cfg.frontend_url, "http://localhost:3000"],
@@ -94,6 +110,7 @@ def create_app(
     app.state.gmail = gmail_provider
     app.state.cipher = token_cipher
     app.state.vector_store = vstore
+    app.state.mcp_manager = mcp_mgr
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -107,6 +124,7 @@ def create_app(
             "llm_provider": "gemini" if is_live else "mock",
             "embedding_mode": provider.embedding_mode,
             "vector_backend": vstore.backend_name,
+            "mcp_enabled": True,
         }
 
     @app.get("/api/households/{household_id}/settings", response_model=HouseholdSettingsModel)
@@ -253,15 +271,17 @@ def create_app(
     @app.post("/api/households/{household_id}/chat", response_model=ChatResponse)
     def chat_with_school_mail(household_id: str, payload: ChatRequest) -> ChatResponse:
         try:
-            return answer_question(
+            return run_mcp_chat(
                 db=database,
                 llm=provider,
-                vector_store=vstore,
+                mcp_manager=mcp_mgr,
                 household_id=household_id,
                 question=payload.question,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except MCPUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     @app.post("/api/households/{household_id}/demo/seed")
     def seed_demo(household_id: str) -> dict[str, int]:

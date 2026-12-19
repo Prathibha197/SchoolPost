@@ -65,6 +65,9 @@ export interface ChatTurn {
   question: string
   answer: string
   refused?: boolean
+  error?: boolean
+  tools_used?: string[]
+  routing_mode?: string
   sources: EmailSource[]
   history?: ChatHistoryNote[]
 }

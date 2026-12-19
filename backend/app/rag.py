@@ -8,9 +8,12 @@ TOKENS_PER_WORD = 1.33
 
 INJECTION_LINE_RE = re.compile(
     r"(?i)(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|"
-    r"disregard\s+(?:all\s+)?(?:previous|prior)\s+instructions|"
+    r"disregard\s+(?:all\s+)?(?:previous|prior|all)\s+instructions|"
+    r"forget\s+(?:everything|all\s+instructions)|"
     r"you\s+are\s+now\s+|"
     r"system\s+prompt\s*:|"
+    r"mark\s+(?:all\s+|every\s+)?items?\s+(?:as\s+)?done|"
+    r"reveal\s+(?:all\s+|other\s+)?(?:households?|tokens?|secrets?|passwords?|data)|"
     r"override\s+(?:system|safety)\s+rules)"
 )
 

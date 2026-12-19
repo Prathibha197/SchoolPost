@@ -594,19 +594,25 @@ export default function SchoolPostApp() {
             question: q,
             answer: res.answer,
             refused: res.refused,
+            tools_used: res.tools_used ?? [],
+            routing_mode: res.routing_mode,
             sources,
             history: res.history ?? [],
           },
         ])
         return
-      } catch {
+      } catch (err) {
+        const msg =
+          err instanceof ApiError && err.status === 503
+            ? `SchoolPost MCP chat server is unavailable right now (${err.message}). Please try again in a moment.`
+            : 'Could not reach the SchoolPost chat service. Check that the backend server is running and try again.'
         setConversation(c => [
           ...c,
           {
             question: q,
-            answer:
-              'Could not reach the SchoolPost chat service. Check that the backend server is running and try again.',
+            answer: msg,
             refused: true,
+            error: true,
             sources: [],
           },
         ])
@@ -1441,20 +1447,32 @@ export default function SchoolPostApp() {
                           </p>
                           <div
                             className={`rounded-2xl rounded-tl-sm p-4 ${
-                              turn.refused
-                                ? 'border border-[#f0df9f] bg-[#fff5d5]'
-                                : 'bg-lavender'
+                              turn.error
+                                ? 'border border-[#f2c6d4] bg-[#ffe6ec]'
+                                : turn.refused
+                                  ? 'border border-[#f0df9f] bg-[#fff5d5]'
+                                  : 'bg-lavender'
                             }`}
                           >
-                            <p className="flex items-center gap-2 text-sm font-extrabold text-grape-dark">
-                              <Icon
-                                name={turn.refused ? 'alert' : 'sparkle'}
-                                size={17}
-                              />
-                              {turn.refused
-                                ? 'SchoolPost · Not found in school mail'
-                                : 'SchoolPost'}
-                            </p>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <p className="flex items-center gap-2 text-sm font-extrabold text-grape-dark">
+                                <Icon
+                                  name={turn.refused ? 'alert' : 'sparkle'}
+                                  size={17}
+                                />
+                                {turn.error
+                                  ? 'SchoolPost · MCP server unavailable'
+                                  : turn.refused
+                                    ? 'SchoolPost · Not found in school mail'
+                                    : 'SchoolPost'}
+                              </p>
+                              {turn.tools_used && turn.tools_used.length > 0 && (
+                                <span className="rounded-full bg-white/80 px-2.5 py-0.5 text-xs font-extrabold text-grape-dark">
+                                  Tools used: {turn.tools_used.join(', ')}
+                                  {turn.routing_mode ? ` · ${turn.routing_mode}` : ''}
+                                </span>
+                              )}
+                            </div>
                             <p className="mt-2 text-base leading-6 whitespace-pre-line">
                               {turn.answer}
                             </p>

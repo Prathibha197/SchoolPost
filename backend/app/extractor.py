@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Optional
 
 from .cleaner import clean_email
 from .db import Database
-from .llm import LLMProvider
+from .llm import LLMProvider, embed_texts_with_fallback
 from .models import CleanedEmail, ExtractedItemCandidate, RawEmailInput, SchoolItem
 from .rag import chunk_text, compute_content_hash, normalize_topic_key
 
@@ -145,7 +145,7 @@ def ingest_email(
     if vector_store is not None and cleaned.clean_text:
         chunks = chunk_text(cleaned.clean_text, target_tokens=500, overlap_tokens=80)
         if chunks:
-            embeddings = llm.embed_texts(chunks)
+            embeddings, _warn = embed_texts_with_fallback(llm, chunks)
             vector_store.upsert_email_chunks(
                 household_id=household_id,
                 owner_parent_id=owner_parent_id,

@@ -179,6 +179,9 @@ class ChatResponse(BaseModel):
     answer: str
     refused: bool
     route: Literal["database", "retrieval", "both"]
+    tools_used: list[str] = Field(default_factory=list)
+    routing_mode: str = "Rule-based routing (Mock AI)"
+    embedding_warning: Optional[str] = None
     sources: list[ChatSource] = Field(default_factory=list)
     history: list[ChatHistoryNote] = Field(default_factory=list)
 

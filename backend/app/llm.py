@@ -2,11 +2,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from abc import ABC, abstractmethod
 from typing import Optional
 
 from .models import CleanedEmail, ExtractedItemCandidate, ExtractionBatch
+
+logger = logging.getLogger(__name__)
+
+
+class EmbeddingModelError(RuntimeError):
+    """Raised when the configured Gemini embedding model is unavailable or retired."""
 
 
 SYSTEM_EXTRACTION_PROMPT = """You are a precise school email extraction assistant.
@@ -48,7 +55,7 @@ class GeminiLLMProvider(LLMProvider):
         self,
         api_key: str,
         model: str = "gemini-2.5-flash",
-        embedding_model: str = "text-embedding-004",
+        embedding_model: str = "gemini-embedding-001",
     ) -> None:
         from google import genai  # lazy import so tests without key stay light
 
@@ -86,11 +93,17 @@ class GeminiLLMProvider(LLMProvider):
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
-        result = self.client.models.embed_content(
-            model=self.embedding_model,
-            contents=texts,
-        )
-        return [emb.values for emb in result.embeddings]
+        try:
+            result = self.client.models.embed_content(
+                model=self.embedding_model,
+                contents=texts,
+            )
+            return [emb.values for emb in result.embeddings]
+        except Exception as exc:
+            raise EmbeddingModelError(
+                f"Gemini embedding model '{self.embedding_model}' is unavailable ({exc}). "
+                "Update GEMINI_EMBEDDING_MODEL in backend/.env (recommended: gemini-embedding-001)."
+            ) from exc
 
     def generate_answer(self, system_prompt: str, user_prompt: str) -> str:
         from google.genai import types
@@ -226,7 +239,7 @@ class MockLLMProvider(LLMProvider):
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         """
         Deterministic 64-d signed word + bigram hashing mock embeddings.
-        Clearly labeled as MOCK; replaced by Gemini text-embedding-004 when GEMINI_API_KEY is set.
+        Clearly labeled as MOCK; replaced by GEMINI_EMBEDDING_MODEL (default: gemini-embedding-001) when GEMINI_API_KEY is set.
         """
         dims = 64
         vectors: list[list[float]] = []
@@ -247,3 +260,19 @@ class MockLLMProvider(LLMProvider):
 
     def generate_answer(self, system_prompt: str, user_prompt: str) -> str:
         return "Mock response"
+
+
+def embed_texts_with_fallback(
+    llm: LLMProvider, texts: list[str]
+) -> tuple[list[list[float]], Optional[str]]:
+    """
+    Embed texts using the active LLMProvider, falling back cleanly to MockLLMProvider
+    with a clear error warning if the configured Gemini embedding model is unavailable.
+    """
+    if not texts:
+        return [], None
+    try:
+        return llm.embed_texts(texts), None
+    except EmbeddingModelError as exc:
+        logger.error("Embedding fallback triggered: %s", exc)
+        return MockLLMProvider().embed_texts(texts), str(exc)
