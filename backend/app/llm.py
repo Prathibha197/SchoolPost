@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from abc import ABC, abstractmethod
@@ -23,6 +24,8 @@ Rules:
 class LLMProvider(ABC):
     """Single swappable interface for LLM extraction, QA, and embeddings."""
 
+    embedding_mode: str
+
     @abstractmethod
     def extract_items(
         self, email: CleanedEmail, school_timezone: str
@@ -39,6 +42,8 @@ class LLMProvider(ABC):
 
 
 class GeminiLLMProvider(LLMProvider):
+    embedding_mode = "gemini_embeddings"
+
     def __init__(
         self,
         api_key: str,
@@ -103,6 +108,8 @@ class GeminiLLMProvider(LLMProvider):
 
 class MockLLMProvider(LLMProvider):
     """Deterministic offline provider for local development and automated tests."""
+
+    embedding_mode = "mock_hash_embeddings (MOCK - no GEMINI_API_KEY)"
 
     def __init__(
         self,
@@ -217,12 +224,23 @@ class MockLLMProvider(LLMProvider):
         ]
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
-        # Simple deterministic 16-d bag-of-characters projection for offline tests
+        """
+        Deterministic 64-d signed word + bigram hashing mock embeddings.
+        Clearly labeled as MOCK; replaced by Gemini text-embedding-004 when GEMINI_API_KEY is set.
+        """
+        dims = 64
         vectors: list[list[float]] = []
         for t in texts:
-            vec = [0.0] * 16
-            for ch in t.lower():
-                vec[ord(ch) % 16] += 1.0
+            vec = [0.0] * dims
+            tokens = re.findall(r"[a-z0-9]+", t.lower())
+            features = list(tokens) + [
+                f"{tokens[i]}_{tokens[i + 1]}" for i in range(len(tokens) - 1)
+            ]
+            for feat in features:
+                digest = hashlib.md5(feat.encode("utf-8")).digest()
+                idx = digest[0] % dims
+                sign = 1.0 if (digest[1] & 1) == 0 else -1.0
+                vec[idx] += sign
             norm = sum(v * v for v in vec) ** 0.5 or 1.0
             vectors.append([v / norm for v in vec])
         return vectors

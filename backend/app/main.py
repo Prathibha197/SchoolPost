@@ -105,6 +105,7 @@ def create_app(
         return {
             "ai_mode": "Live AI" if is_live else "Mock AI",
             "llm_provider": "gemini" if is_live else "mock",
+            "embedding_mode": provider.embedding_mode,
             "vector_backend": vstore.backend_name,
         }
 

@@ -134,6 +134,8 @@ class EmailSummary(BaseModel):
     email_sent_date: str
     clean_text: str
     links: list[str] = Field(default_factory=list)
+    content_hash: str = ""
+    topic_key: str = ""
 
 
 class ReminderDigest(BaseModel):
@@ -156,9 +158,17 @@ class ChatSource(BaseModel):
     sender: str
     email_sent_date: str
     source_quote: str
+    chunk_index: Optional[int] = None
     due_date: Optional[str] = None
     due_time: Optional[str] = None
     link: Optional[str] = None
+
+
+class ChatHistoryNote(BaseModel):
+    source_message_id: str
+    subject: str
+    email_sent_date: str
+    note: str
 
 
 class ChatRequest(BaseModel):
@@ -170,6 +180,7 @@ class ChatResponse(BaseModel):
     refused: bool
     route: Literal["database", "retrieval", "both"]
     sources: list[ChatSource] = Field(default_factory=list)
+    history: list[ChatHistoryNote] = Field(default_factory=list)
 
 
 

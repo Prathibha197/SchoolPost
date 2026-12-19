@@ -54,11 +54,19 @@ export interface EmailSource {
   history?: ItemHistoryEntry[]
 }
 
+export interface ChatHistoryNote {
+  source_message_id: string
+  subject: string
+  email_sent_date: string
+  note: string
+}
+
 export interface ChatTurn {
   question: string
   answer: string
   refused?: boolean
   sources: EmailSource[]
+  history?: ChatHistoryNote[]
 }
 
 export interface ParentAccount {

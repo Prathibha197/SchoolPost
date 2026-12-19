@@ -46,6 +46,7 @@ export function fetchHealth(): Promise<{ status: string }> {
 export interface SystemStatus {
   ai_mode: 'Live AI' | 'Mock AI'
   llm_provider: string
+  embedding_mode?: string
   vector_backend: string
 }
 
@@ -168,11 +169,19 @@ export interface BackendChatSource {
   link?: string | null
 }
 
+export interface BackendChatHistoryNote {
+  source_message_id: string
+  subject: string
+  email_sent_date: string
+  note: string
+}
+
 export interface BackendChatResponse {
   answer: string
   refused: boolean
   route: 'database' | 'retrieval' | 'both'
   sources: BackendChatSource[]
+  history?: BackendChatHistoryNote[]
 }
 
 export function sendChatQuestion(

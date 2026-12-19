@@ -106,6 +106,8 @@ class Database:
                 effective_sent_at TEXT NOT NULL,
                 clean_text TEXT NOT NULL,
                 links_json TEXT NOT NULL DEFAULT '[]',
+                content_hash TEXT NOT NULL DEFAULT '',
+                topic_key TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 UNIQUE(household_id, source_message_id)
             );
@@ -152,6 +154,8 @@ class Database:
         )
         self.conn.commit()
         self._ensure_column("emails", "owner_parent_id", "TEXT")
+        self._ensure_column("emails", "content_hash", "TEXT NOT NULL DEFAULT ''")
+        self._ensure_column("emails", "topic_key", "TEXT NOT NULL DEFAULT ''")
         self._ensure_column("items", "owner_parent_id", "TEXT")
 
     def _ensure_column(self, table: str, column: str, definition: str) -> None:
@@ -254,6 +258,15 @@ class Database:
         ).fetchone()
         return row is not None
 
+    def get_email_content_hash(
+        self, household_id: str, source_message_id: str
+    ) -> Optional[str]:
+        row = self.conn.execute(
+            "SELECT content_hash FROM emails WHERE household_id = ? AND source_message_id = ?",
+            (household_id, source_message_id),
+        ).fetchone()
+        return str(row["content_hash"]) if row else None
+
     def save_email(
         self,
         household_id: str,
@@ -265,13 +278,26 @@ class Database:
         clean_text: str,
         links: list[str],
         owner_parent_id: Optional[str] = None,
+        content_hash: str = "",
+        topic_key: str = "",
     ) -> None:
         with self.conn:
             self.conn.execute(
                 """
-                INSERT OR IGNORE INTO emails
-                    (id, household_id, owner_parent_id, source_message_id, sender, subject, email_sent_date, effective_sent_at, clean_text, links_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO emails
+                    (id, household_id, owner_parent_id, source_message_id, sender, subject,
+                     email_sent_date, effective_sent_at, clean_text, links_json,
+                     content_hash, topic_key, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(household_id, source_message_id) DO UPDATE SET
+                    sender = excluded.sender,
+                    subject = excluded.subject,
+                    email_sent_date = excluded.email_sent_date,
+                    effective_sent_at = excluded.effective_sent_at,
+                    clean_text = excluded.clean_text,
+                    links_json = excluded.links_json,
+                    content_hash = excluded.content_hash,
+                    topic_key = excluded.topic_key
                 """,
                 (
                     str(uuid.uuid4()),
@@ -284,6 +310,8 @@ class Database:
                     effective_sent_at,
                     clean_text,
                     json.dumps(links),
+                    content_hash,
+                    topic_key,
                     datetime.now(timezone.utc).isoformat(),
                 ),
             )
@@ -426,10 +454,10 @@ class Database:
                 (household_id, parent_id),
             )
 
-    def list_emails(self, household_id: str, limit: int = 25) -> list[EmailSummary]:
+    def list_emails(self, household_id: str, limit: int = 50) -> list[EmailSummary]:
         rows = self.conn.execute(
             """
-            SELECT id, source_message_id, sender, subject, email_sent_date, clean_text, links_json
+            SELECT id, source_message_id, sender, subject, email_sent_date, clean_text, links_json, content_hash, topic_key
             FROM emails
             WHERE household_id = ?
             ORDER BY email_sent_date DESC, created_at DESC
@@ -446,6 +474,8 @@ class Database:
                 email_sent_date=r["email_sent_date"],
                 clean_text=r["clean_text"],
                 links=json.loads(r["links_json"]),
+                content_hash=r["content_hash"] or "",
+                topic_key=r["topic_key"] or "",
             )
             for r in rows
         ]

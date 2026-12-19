@@ -162,6 +162,7 @@ export default function SchoolPostApp() {
   const [systemStatus, setSystemStatus] = useState<SystemStatus>({
     ai_mode: 'Mock AI',
     llm_provider: 'mock',
+    embedding_mode: 'mock_hash_embeddings (MOCK - no GEMINI_API_KEY)',
     vector_backend: 'sqlite_fallback',
   })
   const [apiError, setApiError] = useState<string | null>(null)
@@ -589,7 +590,13 @@ export default function SchoolPostApp() {
         }))
         setConversation(c => [
           ...c,
-          { question: q, answer: res.answer, refused: res.refused, sources },
+          {
+            question: q,
+            answer: res.answer,
+            refused: res.refused,
+            sources,
+            history: res.history ?? [],
+          },
         ])
         return
       } catch {
@@ -1459,6 +1466,18 @@ export default function SchoolPostApp() {
                                 {turn.sources.map(sourceRow)}
                               </div>
                             )}
+                            {turn.history && turn.history.length > 0 && (
+                              <div className="mt-3 rounded-xl border border-line bg-white/80 p-3 text-xs">
+                                <p className="font-extrabold text-grape-dark">
+                                  Earlier note (kept as history)
+                                </p>
+                                {turn.history.map((h, idx) => (
+                                  <p key={idx} className={`mt-1 ${muted}`}>
+                                    “{h.subject}” ({h.email_sent_date}): {h.note}
+                                  </p>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         </article>
                       ))}
@@ -1650,6 +1669,13 @@ export default function SchoolPostApp() {
                     </div>
                     <p className={`mt-2 text-xs font-semibold ${muted}`}>
                       Vector store: <span className="font-mono">{systemStatus.vector_backend}</span>
+                      {systemStatus.embedding_mode ? (
+                        <>
+                          {' '}
+                          · Embeddings:{' '}
+                          <span className="font-mono">{systemStatus.embedding_mode}</span>
+                        </>
+                      ) : null}
                     </p>
                   </section>
 

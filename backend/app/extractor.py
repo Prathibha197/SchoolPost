@@ -10,6 +10,7 @@ from .cleaner import clean_email
 from .db import Database
 from .llm import LLMProvider
 from .models import CleanedEmail, ExtractedItemCandidate, RawEmailInput, SchoolItem
+from .rag import chunk_text, compute_content_hash, normalize_topic_key
 
 if TYPE_CHECKING:
     from .vectorstore import VectorStore
@@ -117,9 +118,14 @@ def ingest_email(
     """
     settings = db.get_household_settings(household_id)
     cleaned = clean_email(raw_email, settings.school_timezone)
+    content_hash = compute_content_hash(
+        cleaned.subject, cleaned.clean_text, cleaned.effective_sent_date
+    )
+    topic_key = normalize_topic_key(cleaned.subject)
 
-    if db.email_exists(household_id, cleaned.message_id):
-        # Idempotent sync: same email already processed for this household
+    existing_hash = db.get_email_content_hash(household_id, cleaned.message_id)
+    if existing_hash is not None and existing_hash == content_hash:
+        # Idempotent sync: unchanged email already extracted and indexed
         return []
 
     db.save_email(
@@ -132,20 +138,26 @@ def ingest_email(
         clean_text=cleaned.clean_text,
         links=cleaned.links,
         owner_parent_id=owner_parent_id,
+        content_hash=content_hash,
+        topic_key=topic_key,
     )
 
     if vector_store is not None and cleaned.clean_text:
-        emb = llm.embed_texts([f"{cleaned.subject}\n{cleaned.clean_text}"])[0]
-        vector_store.upsert_email(
-            household_id=household_id,
-            owner_parent_id=owner_parent_id,
-            source_message_id=cleaned.message_id,
-            sender=cleaned.sender,
-            subject=cleaned.subject,
-            email_sent_date=cleaned.effective_sent_date,
-            clean_text=cleaned.clean_text,
-            embedding=emb,
-        )
+        chunks = chunk_text(cleaned.clean_text, target_tokens=500, overlap_tokens=80)
+        if chunks:
+            embeddings = llm.embed_texts(chunks)
+            vector_store.upsert_email_chunks(
+                household_id=household_id,
+                owner_parent_id=owner_parent_id,
+                source_message_id=cleaned.message_id,
+                sender=cleaned.sender,
+                subject=cleaned.subject,
+                email_sent_date=cleaned.effective_sent_date,
+                content_hash=content_hash,
+                topic_key=topic_key,
+                chunks=chunks,
+                embeddings=embeddings,
+            )
 
     candidates = llm.extract_items(cleaned, settings.school_timezone)
     affected_ids: list[str] = []
