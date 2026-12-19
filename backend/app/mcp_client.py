@@ -41,8 +41,14 @@ class MCPClientManager:
         call_timeout: float = 15.0,
         startup_timeout: float = 15.0,
     ) -> None:
-        self.db_path = db_path
-        self.chroma_path = chroma_path
+        self.db_path = (
+            db_path if db_path == ":memory:" else str(Path(db_path).resolve())
+        )
+        self.chroma_path = (
+            chroma_path
+            if chroma_path == ":memory:"
+            else str(Path(chroma_path).resolve())
+        )
         self.python_executable = python_executable
         self.server_module = server_module
         self.call_timeout = call_timeout

@@ -222,14 +222,15 @@ def seed_demo_household(
 
     ingested = 0
     for raw in build_demo_raw_emails(tz_name=settings.school_timezone):
-        if not db.email_exists(household_id, raw.message_id):
-            ingest_email(
-                db=db,
-                llm=llm,
-                household_id=household_id,
-                raw_email=raw,
-                owner_parent_id=owner_parent_id,
-                vector_store=vector_store,
-            )
+        was_present = db.email_exists(household_id, raw.message_id)
+        affected = ingest_email(
+            db=db,
+            llm=llm,
+            household_id=household_id,
+            raw_email=raw,
+            owner_parent_id=owner_parent_id,
+            vector_store=vector_store,
+        )
+        if not was_present or affected:
             ingested += 1
     return ingested
