@@ -78,6 +78,8 @@ backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
 copy backend\.env.example backend\.env
 ```
 
+> **Windows note:** If `python -m venv backend\.venv` opens the Microsoft Store alias (`Python was not found`), use `py -3.12 -m venv backend\.venv` or `& "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe" -m venv backend\.venv`.
+
 Optional keys to edit in `backend\.env` (leave blank to run completely in offline Demo + Mock AI mode):
 
 - Generate a local token encryption key:
