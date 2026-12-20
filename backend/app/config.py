@@ -34,6 +34,7 @@ class Settings:
     outbox_path: str
     public_demo_mode: bool = False
     chat_rate_limit_per_hour: int = 20
+    trusted_proxy_hops: int = 2
     cors_origins: tuple[str, ...] = ()
 
 
@@ -52,6 +53,11 @@ def get_settings() -> Settings:
         chat_rate_limit_per_hour = max(1, int(rate_limit_raw or "20"))
     except ValueError:
         chat_rate_limit_per_hour = 20
+    proxy_hops_raw = os.getenv("SCHOOLPOST_TRUSTED_PROXY_HOPS", "2").strip()
+    try:
+        trusted_proxy_hops = max(0, int(proxy_hops_raw if proxy_hops_raw != "" else "2"))
+    except ValueError:
+        trusted_proxy_hops = 2
     extra_cors = tuple(
         origin.strip().rstrip("/")
         for origin in os.getenv("CORS_ORIGINS", "").split(",")
@@ -86,5 +92,6 @@ def get_settings() -> Settings:
         ),
         public_demo_mode=public_demo_mode,
         chat_rate_limit_per_hour=chat_rate_limit_per_hour,
+        trusted_proxy_hops=trusted_proxy_hops,
         cors_origins=extra_cors,
     )

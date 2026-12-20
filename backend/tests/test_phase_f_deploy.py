@@ -66,8 +66,9 @@ def test_public_demo_mode_blocks_gmail_and_personal_storage_and_rate_limits_chat
             == 403
         )
 
-        # Chat works up to rate limit (3 per IP), 4th returns 429; other IP still works
-        headers_ip1 = {"X-Forwarded-For": "203.0.113.10"}
+        # Chat works up to rate limit (3 per IP) behind 2 trusted proxy hops (Vercel -> Render)
+        # Leftmost spoofed IP is ignored because proxy hops are counted from the right
+        headers_ip1 = {"X-Forwarded-For": "1.1.1.1, 203.0.113.10, 10.0.0.2"}
         for _ in range(3):
             res = client.post(
                 "/api/households/household-demo/chat",
@@ -76,18 +77,20 @@ def test_public_demo_mode_blocks_gmail_and_personal_storage_and_rate_limits_chat
             )
             assert res.status_code == 200
 
-        blocked = client.post(
+        # Changing the spoofed leftmost header cannot bypass 203.0.113.10's limit
+        spoof_attempt = client.post(
             "/api/households/household-demo/chat",
             json={"question": "What is due this week?"},
-            headers=headers_ip1,
+            headers={"X-Forwarded-For": "9.9.9.9, 203.0.113.10, 10.0.0.2"},
         )
-        assert blocked.status_code == 429
-        assert "Retry-After" in blocked.headers
+        assert spoof_attempt.status_code == 429
+        assert "Retry-After" in spoof_attempt.headers
 
+        # A different forwarded client IP through the same proxy gets its own fresh bucket
         other_ip = client.post(
             "/api/households/household-demo/chat",
             json={"question": "What time does morning carline open?"},
-            headers={"X-Forwarded-For": "203.0.113.11"},
+            headers={"X-Forwarded-For": "1.1.1.1, 203.0.113.11, 10.0.0.2"},
         )
         assert other_ip.status_code == 200
 

@@ -55,6 +55,7 @@ This guide covers **Option B (Recommended: Render free tier + Vercel)** as the m
 5. Open **Environment Variables** and add these keys (**names only — supply your own generated values in Render's UI, never commit them to git**):
    - `SCHOOLPOST_PUBLIC_DEMO_MODE` -> set to `true`
    - `SCHOOLPOST_CHAT_RATE_LIMIT_PER_HOUR` -> set to `20`
+   - `SCHOOLPOST_TRUSTED_PROXY_HOPS` -> `2` (reads client IP cleanly behind Vercel + Render proxies)
    - `SCHOOLPOST_ENCRYPTION_KEY` -> generated Fernet key
    - `GEMINI_API_KEY` -> *(optional)* your Gemini API key if you want Live AI chat/RAG; leave unset to use Mock AI
    - `GEMINI_MODEL` -> *(optional)* `gemini-2.5-flash`

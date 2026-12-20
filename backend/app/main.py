@@ -102,10 +102,20 @@ class SlidingWindowRateLimiter:
             return True, 0
 
 
-def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "").strip()
-    if forwarded:
-        return forwarded.split(",")[0].strip() or "unknown"
+def _client_ip(request: Request, trusted_proxy_hops: int = 2) -> str:
+    """
+    Resolve client IP from X-Forwarded-For trusting only the expected proxy hops.
+    With Vercel -> Render (2 trusted hops), Render sees `<optional-spoof>, <client-ip>, <vercel-hop>`,
+    so counting `trusted_proxy_hops` from the right ignores client-spoofed prefixes.
+    """
+    if trusted_proxy_hops > 0:
+        forwarded = request.headers.get("x-forwarded-for", "").strip()
+        if forwarded:
+            hops = [part.strip() for part in forwarded.split(",") if part.strip()]
+            if hops:
+                if len(hops) >= trusted_proxy_hops:
+                    return hops[-trusted_proxy_hops]
+                return hops[0]
     return request.client.host if request.client else "unknown"
 
 
@@ -119,6 +129,7 @@ def create_app(
     auto_seed_demo: bool | None = None,
     public_demo_mode: bool | None = None,
     chat_rate_limit_per_hour: int | None = None,
+    trusted_proxy_hops: int | None = None,
 ) -> FastAPI:
     cfg = get_settings()
     is_public_demo = cfg.public_demo_mode if public_demo_mode is None else public_demo_mode
@@ -126,6 +137,11 @@ def create_app(
         cfg.chat_rate_limit_per_hour
         if chat_rate_limit_per_hour is None
         else max(1, chat_rate_limit_per_hour)
+    )
+    proxy_hops = (
+        cfg.trusted_proxy_hops
+        if trusted_proxy_hops is None
+        else max(0, trusted_proxy_hops)
     )
     should_auto_seed = (db is None) if auto_seed_demo is None else auto_seed_demo
 
@@ -428,7 +444,7 @@ def create_app(
     def chat_with_school_mail(
         household_id: str, payload: ChatRequest, request: Request
     ) -> ChatResponse:
-        allowed, retry_after = chat_limiter.check(_client_ip(request))
+        allowed, retry_after = chat_limiter.check(_client_ip(request, proxy_hops))
         if not allowed:
             raise HTTPException(
                 status_code=429,
